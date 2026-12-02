@@ -1,0 +1,18 @@
+# Build-Artefakte
+/target/
+**/node_modules/
+**/build/
+.gradle/
+local.properties
+
+# Lokale Laufzeitdaten (enthalten Schlüssel)
+*.db
+*.db-shm
+*.db-wal
+*.key
+
+# Fuzzing
+/fuzz/target/
+/fuzz/corpus/
+/fuzz/artifacts/
+/fuzz/coverage/
