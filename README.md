@@ -20,6 +20,16 @@ Entwurf, Protokoll und Risiken: [`docs/DROP.md`](docs/DROP.md).
 | Teil | Inhalt |
 |---|---|
 | `crates/snap-drop` | Protokoll und Dienst (Rust), von Snap und der Drop-App gemeinsam genutzt |
+| `crates/snap-drop/tests` | echte Verbindungen über 127.0.0.1, Angriffstests, Messungen |
+| `fuzz/` | Fuzz-Ziele für alles, was von fremden Geräten kommt |
+
+```bash
+cargo test
+```
+
+```bash
+cargo test --release -p snap-drop --test perf -- --ignored --nocapture
+```
 
 Snap bindet diese Repository als Git-Submodul ein; beide sprechen immer dasselbe Protokoll.
 

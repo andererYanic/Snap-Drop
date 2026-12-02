@@ -1,0 +1,34 @@
+[package]
+name = "snap-drop-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+license = "GPL-3.0-only"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+snap-drop = { path = "../crates/snap-drop" }
+serde_json = "1"
+data-encoding = "2"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+# Eigener Workspace, damit das Haupt-Workspace stabil (ohne nightly) baut.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "drop_connect"
+path = "fuzz_targets/drop_connect.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "drop_offer"
+path = "fuzz_targets/drop_offer.rs"
+test = false
+doc = false
+bench = false
