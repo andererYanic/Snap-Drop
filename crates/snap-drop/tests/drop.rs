@@ -1112,3 +1112,38 @@ async fn ablaufende_sendung_vorschlag_und_eigene_frist() {
     assert!(b.db.take_expired(now + 80_000, 10).unwrap().is_empty());
     assert_eq!(b.db.take_expired(now + 90_000, 10).unwrap().len(), 1);
 }
+
+/// Die JSON-Befehle (wie sie die Apps schicken) führen zum selben Ablauf.
+#[tokio::test(flavor = "multi_thread")]
+async fn befehle_ueber_die_app_schnittstelle() {
+    use snap_drop::api::{handle, DropRequest, DropResponse};
+    let tmp = tempfile::tempdir().unwrap();
+    let a = node(tmp.path(), "Anna");
+    let mut b = node(tmp.path(), "Ben");
+    let req = |j: &str| serde_json::from_str::<DropRequest>(j).unwrap();
+    let DropResponse::DropStatus(st) =
+        handle(&b.svc, req(r#"{"DropSetVisibility":{"mode":"everyone"}}"#)).await.unwrap()
+    else {
+        panic!("Status erwartet")
+    };
+    let code = st.code.expect("Code");
+    let DropResponse::DropPeer(peer) = handle(&a.svc, DropRequest::DropAddCode { code: code.clone() }).await.unwrap()
+    else {
+        panic!("Gerät erwartet")
+    };
+    let f = write(&tmp.path().join("src"), "hallo.txt", b"hallo");
+    let send = {
+        let svc = a.svc.clone();
+        let j = serde_json::json!({ "DropSend": { "peer": peer.id, "paths": [f] } }).to_string();
+        tokio::spawn(async move { handle(&svc, serde_json::from_str(&j).unwrap()).await.unwrap() })
+    };
+    let ev = next_event(&mut b.events, |e| matches!(e, Event::DropOffer { .. })).await;
+    let Event::DropOffer { id, .. } = ev else { unreachable!() };
+    let r = handle(&b.svc, req(&format!(r#"{{"DropRespond":{{"id":{id},"accept":true}}}}"#))).await.unwrap();
+    assert!(matches!(r, DropResponse::Success { .. }));
+    let DropResponse::DropSent(sent) = send.await.unwrap() else { panic!("Ergebnis erwartet") };
+    assert!(sent.ok, "{:?}", sent.error);
+    // Ungültige Eingaben aus der App: sauberer Fehler, keine Panik
+    assert!(handle(&a.svc, DropRequest::DropAddPeer { info: "%%%".into() }).await.is_err());
+    assert!(handle(&a.svc, DropRequest::DropHotspotParse { data: "A".repeat(5000) }).await.is_err());
+}
