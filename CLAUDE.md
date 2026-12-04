@@ -17,4 +17,6 @@ dieselben Regeln wie dort; die wichtigsten:
   (Merge-Commit). Danach in Snap den Submodul-Stand anheben.
 - **Kompatibilität:** Snap und die Drop-App müssen sich immer verstehen. Protokolländerungen nur
   versioniert und abwärtskompatibel oder mit klarer Versionsprüfung.
+- **Releases:** Nach jedem gemergten Paket mit sichtbaren Änderungen an der App Patch + 1 in
+  `VERSION` (im Pull Request); der Release-Workflow baut und signiert die APK.
 - Keine Google-Dienste, kein Tracking. Nie Binärdateien ins Repository.
