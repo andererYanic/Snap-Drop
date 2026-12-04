@@ -20,6 +20,8 @@ Entwurf, Protokoll und Risiken: [`docs/DROP.md`](docs/DROP.md).
 | Teil | Inhalt |
 |---|---|
 | `crates/snap-drop` | Protokoll und Dienst (Rust), von Snap und der Drop-App gemeinsam genutzt |
+| `crates/snap-drop-ffi` | Brücke für die eigenständige Android-App (UniFFI) |
+| `app/` | eigenständige Android-App „Snap Drop“ (React Native, ohne Zugriff auf alle Dateien) |
 | `crates/snap-drop/tests` | echte Verbindungen über 127.0.0.1, Angriffstests, Messungen |
 | `fuzz/` | Fuzz-Ziele für alles, was von fremden Geräten kommt |
 

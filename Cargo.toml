@@ -9,6 +9,43 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
+# Android-App: wie release, aber Panics beenden nur die betroffene Aufgabe bzw. kommen als
+# Fehler in der App an, statt den ganzen App-Prozess sofort zu beenden.
+[profile.mobile]
+inherits = "release"
+panic = "unwind"
+# Auf Größe optimiert (−12 % am Kern); rechenintensive Bibliotheken unten bleiben auf Tempo.
+opt-level = "s"
+
+[profile.mobile.package.blake3]
+opt-level = 3
+[profile.mobile.package.sha2]
+opt-level = 3
+[profile.mobile.package.aes]
+opt-level = 3
+[profile.mobile.package.aes-gcm]
+opt-level = 3
+[profile.mobile.package.ghash]
+opt-level = 3
+[profile.mobile.package.curve25519-dalek]
+opt-level = 3
+[profile.mobile.package.ed25519-dalek]
+opt-level = 3
+[profile.mobile.package.image]
+opt-level = 3
+[profile.mobile.package.zune-jpeg]
+opt-level = 3
+[profile.mobile.package.zune-core]
+opt-level = 3
+[profile.mobile.package.png]
+opt-level = 3
+[profile.mobile.package.fdeflate]
+opt-level = 3
+[profile.mobile.package.miniz_oxide]
+opt-level = 3
+[profile.mobile.package.flate2]
+opt-level = 3
+
 [profile.dev]
 debug = "line-tables-only"
 

@@ -221,3 +221,45 @@ Nähe sind.
    (Kotlin), Multicast-Sperre für mDNS, LocalOnlyHotspot.
 3. **Desktop**: Oberfläche, Bluetooth über BlueZ (wenn vorhanden), Hotspot-Beitritt über
    NetworkManager, Flatpak-Rechte.
+
+## Eigenständige Drop-App (Android)
+
+Entscheidung des Nutzers (2026-12-04): eigene, schlanke App `de.snap.drop` aus diesem
+Repository, **ohne Zugriff auf alle Dateien**. Sie spricht dieselben Befehle wie Snap
+(`snap_drop::api`) über die Brücke `snap-drop-ffi`; Protokoll und Prüfungen sind identisch.
+
+### Berechtigungen
+
+| Recht | Wofür | Hinweis |
+|---|---|---|
+| `INTERNET`, `ACCESS_NETWORK_STATE` | Verbindungen (QUIC), Relais | – |
+| `ACCESS_WIFI_STATE`, `CHANGE_WIFI_MULTICAST_STATE` | Finden im WLAN (mDNS) | Multicast-Sperre nur, solange sichtbar |
+| `BLUETOOTH_SCAN` (`neverForLocation`), `BLUETOOTH_ADVERTISE`, `BLUETOOTH_CONNECT` | Finden und Wecken über Bluetooth LE | ab Android 12 |
+| `BLUETOOTH`, `BLUETOOTH_ADMIN`, `ACCESS_FINE_LOCATION` | dasselbe auf Android ≤ 11 | `maxSdkVersion`; Android verlangt dort den Standort für BLE |
+| `NEARBY_WIFI_DEVICES` (`neverForLocation`), `CHANGE_WIFI_STATE` | Offline-Weg (kurzzeitiger Hotspot) | ab Android 13 |
+| `POST_NOTIFICATIONS`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_CONNECTED_DEVICE`, `WAKE_LOCK` | Anfrage-Mitteilung, Empfang und Senden im Hintergrund | Dienst nur während Wecken/Übertragung bzw. „Ständig empfangsbereit“ |
+| `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | Bluetooth-Wecken ab Android 12 | nur auf Wunsch angefragt |
+| `WRITE_EXTERNAL_STORAGE` | Ablage in `Download/Snap Drop` | nur Android ≤ 9 (`maxSdkVersion=28`) |
+
+**Nicht** angefragt: alle Dateien (`MANAGE_EXTERNAL_STORAGE`), Medien lesen, Kamera, Kontakte,
+Standort (ab Android 12), Overlay, Paketinstallation, Google-Dienste.
+
+### Dateien
+
+- **Empfangen:** Der Kern schreibt in einen privaten Ordner der App (`files/inbox`) und prüft
+  Größe und Prüfsumme. Erst danach legt die App jede Datei über Androids Mediensystem
+  (`MediaStore.Downloads`, ab Android 10 ohne Berechtigung) unter `Download/Snap Drop` ab und
+  löscht die private Kopie. Namen sind bereits bereinigt; Kollisionen löst Android.
+- **Senden:** nur, was der Mensch ausdrücklich wählt (Teilen-Menü einer anderen App oder die
+  System-Dateiauswahl). Inhalte werden in den privaten Cache kopiert (Größengrenze wie in Snap),
+  gesendet und danach gelöscht.
+- Kein `allowBackup`: Drop-Schlüssel, Kontakte (mit Geheimnissen) und Weck-Schlüssel bleiben auf
+  dem Gerät (`files/`, 0600).
+
+### Risiken
+
+| Risiko | Gegenmaßnahme |
+|---|---|
+| Fremde Datei landet in Downloads | Annehmen ist Pflicht; nichts wird automatisch geöffnet; Namen bereinigt, keine Ausführungsrechte |
+| Untergeschobene Inhalte über das Teilen-Menü einer fremden App | Es wird nur gesendet, was danach im Drop-Fenster an ein gewähltes Gerät geht; Größengrenze beim Kopieren |
+| Speicherdatei manipuliert (Root) | privat (0600), beschädigte Dateien werden abgelehnt (Fuzz-Ziel `store_file`) |
