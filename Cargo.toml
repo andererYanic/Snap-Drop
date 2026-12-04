@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/snap-drop"]
+members = ["crates/snap-drop", "crates/snap-drop-ffi"]
 resolver = "2"
 
 [profile.release]
