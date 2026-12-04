@@ -30,4 +30,12 @@
     <string name="drop_kind_video">Video</string>
     <string name="drop_kind_audio">Audio</string>
     <string name="drop_kind_archive">Archive</string>
+    <plurals name="drop_files">
+        <item quantity="one">%d file</item>
+        <item quantity="other">%d files</item>
+    </plurals>
+    <plurals name="drop_more">
+        <item quantity="one">and %d more</item>
+        <item quantity="other">and %d more</item>
+    </plurals>
 </resources>
