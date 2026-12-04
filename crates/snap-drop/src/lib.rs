@@ -27,4 +27,4 @@ pub use service::{
     BlockedSender, ContactInfo, DropOptions, DropService, DropStatus, HistoryItem, HotspotOffer, IncomingOffer, Mode,
     NearbyPeer, OfferedFile, SendResult, WakeKey,
 };
-pub use store::{ContactRow, DropStore, MemoryStore};
+pub use store::{ContactRow, DropStore, FileStore, MemoryStore};

@@ -3,9 +3,10 @@
 //! Snap legt sie in seiner Datenbank ab, die eigenständige Drop-App in einem eigenen Speicher.
 //! [`MemoryStore`] hält alles nur im Arbeitsspeicher (Tests, Werkzeuge).
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// Gespeicherter Kontakt (gegenseitig, am Drop-Schlüssel erkannt).
@@ -74,7 +75,8 @@ pub struct MemoryStore {
     inner: Mutex<Mem>,
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 struct Mem {
     settings: HashMap<String, i64>,
     meta: HashMap<String, String>,
@@ -214,6 +216,109 @@ impl DropStore for MemoryStore {
     }
 }
 
+/// Dauerhafter Speicher für die eigenständige Drop-App: eine private JSON-Datei (0600), bei jeder
+/// Änderung atomar neu geschrieben (klein: höchstens 512 Kontakte, 200 Verlaufseinträge).
+/// Enthält die Kontakt-Geheimnisse – nie in Backups oder für andere lesbar ablegen.
+pub struct FileStore {
+    path: PathBuf,
+    mem: MemoryStore,
+}
+
+/// Größte Speicherdatei, die gelesen wird (Schutz vor beschädigten oder untergeschobenen Dateien).
+const MAX_STORE_FILE: u64 = 16 * 1024 * 1024;
+
+impl FileStore {
+    /// Öffnet `path` (fehlt die Datei, beginnt der Speicher leer).
+    pub fn open(path: &Path) -> Result<Self> {
+        let mem = match std::fs::metadata(path) {
+            Ok(m) if m.len() > MAX_STORE_FILE => anyhow::bail!("Speicherdatei {} ist zu groß", path.display()),
+            Ok(_) => {
+                let bytes = std::fs::read(path).with_context(|| format!("{} nicht lesbar", path.display()))?;
+                let mem: Mem = serde_json::from_slice(&bytes)
+                    .with_context(|| format!("Speicherdatei {} ist beschädigt", path.display()))?;
+                mem
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Mem::default(),
+            Err(e) => return Err(e).with_context(|| format!("{} nicht lesbar", path.display())),
+        };
+        Ok(Self { path: path.to_path_buf(), mem: MemoryStore { inner: Mutex::new(mem) } })
+    }
+
+    /// Fällige Abläufe herausnehmen (siehe [`MemoryStore::take_expired`]).
+    pub fn take_expired(&self, now: i64, limit: usize) -> Result<Vec<String>> {
+        let due = self.mem.take_expired(now, limit)?;
+        if !due.is_empty() {
+            self.save()?;
+        }
+        Ok(due)
+    }
+
+    fn save(&self) -> Result<()> {
+        let json = serde_json::to_vec(&*self.mem.lock())?;
+        crate::util::write_private_file(&self.path, &json)
+    }
+
+    fn changed<T>(&self, r: Result<T>) -> Result<T> {
+        let v = r?;
+        self.save()?;
+        Ok(v)
+    }
+}
+
+impl DropStore for FileStore {
+    fn setting(&self, key: &str) -> Result<Option<i64>> {
+        self.mem.setting(key)
+    }
+    fn put_setting(&self, key: &str, value: Option<i64>) -> Result<()> {
+        self.changed(self.mem.put_setting(key, value))
+    }
+    fn meta(&self, key: &str) -> Result<Option<String>> {
+        self.mem.meta(key)
+    }
+    fn set_meta(&self, key: &str, value: Option<&str>) -> Result<()> {
+        self.changed(self.mem.set_meta(key, value))
+    }
+    fn contacts(&self) -> Result<Vec<ContactRow>> {
+        self.mem.contacts()
+    }
+    fn upsert_contact(&self, c: &ContactRow) -> Result<()> {
+        self.changed(self.mem.upsert_contact(c))
+    }
+    fn set_contact_remote_ok(&self, key: &str, ok: bool) -> Result<bool> {
+        self.changed(self.mem.set_contact_remote_ok(key, ok))
+    }
+    fn set_contact_alias(&self, key: &str, alias: Option<&str>) -> Result<bool> {
+        self.changed(self.mem.set_contact_alias(key, alias))
+    }
+    fn remove_contact(&self, key: &str) -> Result<bool> {
+        self.changed(self.mem.remove_contact(key))
+    }
+    fn blocked(&self) -> Result<Vec<BlockedRow>> {
+        self.mem.blocked()
+    }
+    fn is_blocked(&self, key: &str) -> Result<bool> {
+        self.mem.is_blocked(key)
+    }
+    fn block(&self, key: &str, name: &str, now: i64) -> Result<()> {
+        self.changed(self.mem.block(key, name, now))
+    }
+    fn unblock(&self, key: &str) -> Result<bool> {
+        self.changed(self.mem.unblock(key))
+    }
+    fn add_history(&self, peer: &str, kind: &str, files: &[String]) -> Result<()> {
+        self.changed(self.mem.add_history(peer, kind, files))
+    }
+    fn history(&self, limit: usize) -> Result<Vec<HistoryRow>> {
+        self.mem.history(limit)
+    }
+    fn clear_history(&self) -> Result<()> {
+        self.changed(self.mem.clear_history())
+    }
+    fn add_expiry(&self, paths: &[String], expires_at: i64) -> Result<()> {
+        self.changed(self.mem.add_expiry(paths, expires_at))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,5 +354,29 @@ mod tests {
         let h = s.history(500).unwrap();
         assert_eq!(h.len(), 200);
         assert_eq!(h[0].4, vec!["f249".to_string()], "neueste zuerst");
+    }
+
+    #[test]
+    fn file_store_bleibt_erhalten_und_ist_privat() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("drop-store.json");
+        {
+            let s = FileStore::open(&p).unwrap();
+            s.upsert_contact(&contact("a")).unwrap();
+            s.put_setting("x", Some(3)).unwrap();
+            s.set_meta("name", Some("Anna")).unwrap();
+            s.add_expiry(&["/f".into()], 10).unwrap();
+        }
+        assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+        let s = FileStore::open(&p).unwrap();
+        assert_eq!(s.contacts().unwrap()[0].secret, vec![7; 32]);
+        assert_eq!(s.setting("x").unwrap(), Some(3));
+        assert_eq!(s.meta("name").unwrap().as_deref(), Some("Anna"));
+        assert_eq!(s.take_expired(20, 10).unwrap(), vec!["/f".to_string()]);
+        assert!(FileStore::open(&p).unwrap().take_expired(20, 10).unwrap().is_empty(), "gespeichert");
+        // Beschädigte Datei: klarer Fehler statt stiller Leere
+        std::fs::write(&p, b"{kaputt").unwrap();
+        assert!(FileStore::open(&p).is_err());
     }
 }

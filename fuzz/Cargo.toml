@@ -14,6 +14,7 @@ snap-drop = { path = "../crates/snap-drop" }
 serde_json = "1"
 data-encoding = "2"
 image = { version = "0.25", default-features = false, features = ["png"] }
+tempfile = "3"
 
 # Eigener Workspace, damit das Haupt-Workspace stabil (ohne nightly) baut.
 [workspace]
@@ -29,6 +30,13 @@ bench = false
 [[bin]]
 name = "drop_offer"
 path = "fuzz_targets/drop_offer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "store_file"
+path = "fuzz_targets/store_file.rs"
 test = false
 doc = false
 bench = false
