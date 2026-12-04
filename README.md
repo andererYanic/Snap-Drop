@@ -15,6 +15,19 @@ hier zusätzlich als eigenständige, schlanke App für alle, die nur Dateien tau
 
 Entwurf, Protokoll und Risiken: [`docs/DROP.md`](docs/DROP.md).
 
+## Installation
+
+Signierte APKs der eigenständigen App stehen unter
+[**Releases**](https://github.com/andererYanic/Snap-Drop/releases/latest) – mit Prüfsummen und
+Herkunftsnachweis (`gh attestation verify snap-drop-<version>.apk --repo andererYanic/Snap-Drop`).
+Updates ohne Play Store z. B. mit [Obtainium](https://github.com/ImranR98/Obtainium). Die App braucht
+keinen Zugriff auf alle Dateien (Berechtigungen: [`docs/DROP.md`](docs/DROP.md)).
+
+Eine neue Version entsteht, sobald auf `main` eine neue Nummer in `VERSION` landet; der Workflow
+legt Tag und Release selbst an. Benötigte Secrets (Settings › Secrets and variables › Actions):
+`SNAP_RELEASE_KEYSTORE` (Base64), `SNAP_RELEASE_STORE_PASSWORD`, `SNAP_RELEASE_KEY_ALIAS`,
+optional `SNAP_RELEASE_KEY_PASSWORD` – nie im Repository.
+
 ## Aufbau
 
 | Teil | Inhalt |

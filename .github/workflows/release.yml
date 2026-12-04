@@ -1,0 +1,205 @@
+# Signierte Releases der Drop-App: APK (eigener Schlüssel), SBOMs, Prüfsummen und
+# Herkunftsnachweise (GitHub-Attestierung).
+#
+# Ausgelöst durch eine neue Versionsnummer in `VERSION` auf `main` (der Workflow legt das Tag
+# `v<VERSION>` dann selbst an) oder durch ein von Hand gepushtes Versions-Tag `v*`. Gibt es das
+# Tag schon, passiert nichts.
+#
+# Benötigte Secrets (nie im Repository), je unter einem der beiden Namen:
+#   SNAP_RELEASE_KEYSTORE        bzw. SNAP_KEYSTORE_B64       – Android-Keystore, Base64-kodiert
+#   SNAP_RELEASE_STORE_PASSWORD  bzw. SNAP_KEYSTORE_PASSWORD  – Passwort des Keystores
+#   SNAP_RELEASE_KEY_ALIAS       bzw. SNAP_KEY_ALIAS          – Alias des Schlüssels
+#   SNAP_RELEASE_KEY_PASSWORD    bzw. SNAP_KEY_PASSWORD       – Passwort des Schlüssels
+# Ohne Keystore bricht der Release ab (nie mit dem Debug-Schlüssel veröffentlichen).
+#
+# Von Hand („Run workflow“): nur die signierte APK als Artefakt bauen, nichts veröffentlichen.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths: [VERSION]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  # Feste Werkzeugversion für reproduzierbare Ergebnisse (siehe docs/RELEASES.md)
+  RUST_VERSION: "1.97.0"
+
+jobs:
+  version:
+    name: Version bestimmen
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      code: ${{ steps.v.outputs.code }}
+      name: ${{ steps.v.outputs.name }}
+      publish: ${{ steps.v.outputs.publish }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - id: v
+        run: |
+          # Tag (gepusht) oder VERSION (auf main); von Hand gestartet: nur Test-APK, nichts veröffentlichen
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            tag="$GITHUB_REF_NAME"; publish=true
+          elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
+            tag="v$(tr -d ' \n\r' < VERSION)"; publish=true
+            # Gibt es die Version schon, nichts tun (z. B. VERSION nur umformatiert)
+            if git ls-remote --exit-code --tags "https://github.com/$GITHUB_REPOSITORY" "refs/tags/$tag" > /dev/null; then
+              echo "Version $tag gibt es schon – kein Release."; publish=false
+            fi
+          else
+            { echo "tag=test-${GITHUB_REF_NAME//\//-}"; echo "code=1"; echo "name=0.0.0-test"; echo "publish=false"; } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # vX.Y.Z[-zusatz]: versionCode = X·10000 + Y·100 + Z (steigt mit jeder Version)
+          if [[ ! "$tag" =~ ^v([0-9]{1,3})\.([0-9]{1,2})\.([0-9]{1,2})(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::Version muss X.Y.Z sein (Y, Z unter 100)"; exit 1
+          fi
+          code=$(( 10#${BASH_REMATCH[1]} * 10000 + 10#${BASH_REMATCH[2]} * 100 + 10#${BASH_REMATCH[3]} ))
+          { echo "tag=$tag"; echo "code=$code"; echo "name=${tag#v}"; echo "publish=$publish"; } >> "$GITHUB_OUTPUT"
+
+  apk:
+    name: APK (signiert)
+    needs: version
+    if: needs.version.outputs.publish == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      ANDROID_NDK_VERSION: 27.3.13750724
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - name: cargo-ndk, Android-NDK und -Plattform
+        run: |
+          cargo install cargo-ndk --locked --version 4.1.2
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ANDROID_NDK_VERSION" "platforms;android-37.0" "build-tools;37.0.0" > /dev/null
+      - run: npm ci --no-fund --no-audit
+        working-directory: app
+      - name: Keystore aus dem Secret
+        env:
+          KEYSTORE_B64: ${{ secrets.SNAP_RELEASE_KEYSTORE || secrets.SNAP_KEYSTORE_B64 }}
+          STORE_PW: ${{ secrets.SNAP_RELEASE_STORE_PASSWORD || secrets.SNAP_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.SNAP_RELEASE_KEY_ALIAS || secrets.SNAP_KEY_ALIAS }}
+        run: |
+          # Nur melden, welche fehlen – nie Inhalte ausgeben
+          missing=""
+          [ -z "$KEYSTORE_B64" ] && missing="$missing Keystore"
+          [ -z "$STORE_PW" ] && missing="$missing Keystore-Passwort"
+          [ -z "$KEY_ALIAS" ] && missing="$missing Alias"
+          if [ -n "$missing" ]; then echo "::error::Fehlende Secrets:$missing – Release abgebrochen."; exit 1; fi
+          umask 077
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/snap.keystore"
+      - name: APK bauen
+        working-directory: app/android
+        env:
+          JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
+          SNAP_KEYSTORE: ${{ runner.temp }}/snap.keystore
+          SNAP_KEYSTORE_PASSWORD: ${{ secrets.SNAP_RELEASE_STORE_PASSWORD || secrets.SNAP_KEYSTORE_PASSWORD }}
+          SNAP_KEY_ALIAS: ${{ secrets.SNAP_RELEASE_KEY_ALIAS || secrets.SNAP_KEY_ALIAS }}
+          # Ohne eigenes Schlüssel-Passwort gilt das Keystore-Passwort (keytool-Standard)
+          SNAP_KEY_PASSWORD: ${{ secrets.SNAP_RELEASE_KEY_PASSWORD || secrets.SNAP_KEY_PASSWORD || secrets.SNAP_RELEASE_STORE_PASSWORD || secrets.SNAP_KEYSTORE_PASSWORD }}
+          VCODE: ${{ needs.version.outputs.code }}
+          VNAME: ${{ needs.version.outputs.name }}
+        run: |
+          export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/snap --remap-path-prefix=$HOME/.cargo=/cargo"
+          ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a,armeabi-v7a,x86_64 \
+            -PsnapVersionCode="$VCODE" -PsnapVersionName="$VNAME" --no-daemon
+      - name: Signatur prüfen, ohne Google-Dienste
+        working-directory: app/android
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          apk=app/build/outputs/apk/release/app-release.apk
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/cert.txt"
+          if grep -q "CN=Android Debug" "$RUNNER_TEMP/cert.txt"; then echo "Mit Debug-Schlüssel signiert"; exit 1; fi
+          for d in $(unzip -l "$apk" | grep -oE "classes[0-9]*\.dex"); do unzip -p "$apk" "$d"; done > "$RUNNER_TEMP/dex"
+          if grep -aqE "Lcom/google/android/gms/|Lcom/google/firebase/" "$RUNNER_TEMP/dex"; then exit 1; fi
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp "$apk" "$GITHUB_WORKSPACE/out/snap-drop-${TAG}.apk"
+      - name: Keystore entfernen
+        if: always()
+        run: rm -f "$RUNNER_TEMP/snap.keystore"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apk
+          path: out/
+
+  sbom:
+    name: Stücklisten (SBOM, CycloneDX)
+    needs: version
+    if: needs.version.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b # v2
+        with:
+          tool: cargo-cyclonedx
+      - name: SBOMs erzeugen
+        run: |
+          mkdir -p out
+          cargo cyclonedx --format json --spec-version 1.5
+          find . -name "*.cdx.json" -not -path "./out/*" -not -path "*/node_modules/*" | while read -r f; do
+            cp "$f" "out/sbom-rust-$(echo "${f#./}" | tr '/' '_')"
+          done
+          (cd app && npm ci --no-fund --no-audit --ignore-scripts && npm sbom --omit dev --sbom-format cyclonedx > ../out/sbom-npm-android.cdx.json)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: out/
+
+  publish:
+    name: Release veröffentlichen
+    if: needs.version.outputs.publish == 'true'
+    needs: [version, apk, sbom]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Prüfsummen
+        working-directory: dist
+        run: sha256sum -- * | tee SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: "dist/*"
+      - name: Release anlegen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          # Tags mit Zusatz (z. B. v0.2.0-rc1) erscheinen als Vorabversion. Fehlt das Tag (Auslöser
+          # VERSION), legt GitHub es beim Erstellen am gebauten Commit an.
+          pre=""; [[ "$TAG" == *-* ]] && pre="--prerelease"
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "Snap Drop $TAG" \
+            --target "$GITHUB_SHA" --generate-notes $pre \
+            --notes "Prüfen: siehe README (Prüfsummen, Herkunftsnachweis, APK-Zertifikat)."
