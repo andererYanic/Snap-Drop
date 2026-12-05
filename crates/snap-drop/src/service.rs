@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -130,6 +130,10 @@ pub struct DropStatus {
     /// Kontakte dürfen von überall senden.
     #[serde(default)]
     pub remote: bool,
+    /// Schlanker Hintergrundbetrieb: Die Sitzung für die Nähe ruht (Kontakte erreichen das Gerät
+    /// über „von überall“).
+    #[serde(default)]
+    pub resting: bool,
 }
 
 /// Ein Gerät in der Nähe.
@@ -402,6 +406,11 @@ pub struct DropService {
     pre_accept: Mutex<Option<PreAccept>>,
     /// Generation der Sichtbarkeit, die `background` gesetzt hat (zum Zurücknehmen).
     background_gen: Mutex<Option<u64>>,
+    /// Schlanker Hintergrundbetrieb: Die Sitzung für die Nähe ruht, Kontakte erreichen das Gerät
+    /// über den Fern-Endpunkt (siehe [`DropService::background_idle`]).
+    lean: AtomicBool,
+    /// Zählt Wechsel in den schlanken Betrieb (für dessen Ablauf).
+    lean_gen: AtomicU64,
     remote: tokio::sync::Mutex<Option<RemoteNode>>,
     /// Laufende Übertragungen (zum Abbrechen).
     transfers: Mutex<HashMap<u64, Connection>>,
@@ -442,6 +451,8 @@ impl DropService {
             browser: Mutex::new(None),
             pre_accept: Mutex::new(None),
             background_gen: Mutex::new(None),
+            lean: AtomicBool::new(false),
+            lean_gen: AtomicU64::new(0),
             remote: tokio::sync::Mutex::new(None),
             transfers: Mutex::new(HashMap::new()),
             cancelled: Mutex::new(HashSet::new()),
@@ -494,6 +505,8 @@ impl DropService {
     /// Ändert die Sichtbarkeit. „Alle“ gilt 10 Minuten und fällt dann auf die gespeicherte
     /// Grundeinstellung zurück („Aus“ oder „Kontakte“).
     pub async fn set_visibility(&self, mode: Mode) -> Result<DropStatus> {
+        // Eine Entscheidung des Nutzers beendet den schlanken Hintergrundbetrieb.
+        self.lean.store(false, Ordering::Relaxed);
         if mode != Mode::Everyone {
             self.db.put_setting(SETTING_BASE_MODE, Some(i64::from(mode == Mode::Contacts)))?;
         }
@@ -526,10 +539,10 @@ impl DropService {
             (v.until, v.generation)
         };
         self.declined_strangers.store(0, Ordering::Relaxed);
-        if mode == Mode::Off {
-            self.stop_session().await;
-        } else {
+        if self.session_wanted(mode) {
             self.ensure_session().await?;
+        } else {
+            self.stop_session().await;
         }
         self.emit(DropEvent::DropVisibilityChanged { mode: mode.as_str().into(), until });
         Ok(generation)
@@ -620,6 +633,7 @@ impl DropService {
     /// sonst nur für Kontakte.
     pub async fn background(&self, secs: u32, everyone: bool) -> Result<DropStatus> {
         let secs = secs.min(BACKGROUND_MAX_SECS);
+        self.wake_from_rest().await?;
         if secs == 0 {
             let ours = *self.background_gen.lock().unwrap_or_else(|e| e.into_inner());
             let current = self.vis.lock().unwrap_or_else(|e| e.into_inner()).generation;
@@ -659,6 +673,86 @@ impl DropService {
             }
         });
         self.status()
+    }
+
+    /// Läuft die Sitzung für die Nähe (eigener Endpunkt, mDNS) in diesem Modus?
+    fn session_wanted(&self, mode: Mode) -> bool {
+        mode != Mode::Off && !self.lean.load(Ordering::Relaxed)
+    }
+
+    /// Schlanker Dauerbetrieb im Hintergrund („Auch über WLAN“, nur Kontakte): Die Sitzung für die
+    /// Nähe ruht – kein zweiter Endpunkt mit eigenen Netzprüfungen, keine mDNS-Bekanntmachung, und
+    /// die App braucht weder Multicast-Sperre noch Bluetooth-Werbung. Kontakte erreichen das Gerät
+    /// über den Fern-Endpunkt (wie „von überall“, im selben WLAN direkt). Die gespeicherte
+    /// Sichtbarkeit bleibt unverändert. Ein normales [`background`](Self::background), eine
+    /// Entscheidung des Nutzers oder der Ablauf nach `secs` beendet das Ruhen.
+    ///
+    /// Geht nicht (dann wie `background(secs, false)`): „von überall“ aus, noch keine Kontakte,
+    /// „Alle“ läuft gerade, oder ein Angebot bzw. eine Übertragung ist offen.
+    pub async fn background_idle(&self, secs: u32) -> Result<DropStatus> {
+        let secs = secs.min(BACKGROUND_MAX_SECS);
+        let busy = self.active.load(Ordering::Relaxed) > 0
+            || !self.pending.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+        // Offene Angebote und Übertragungen verhindern nur den Wechsel ins Ruhen (das Beenden der
+        // Sitzung würde sie abbrechen); laufen sie schon im Ruhen (über den Fern-Endpunkt), bleibt es.
+        let usable = secs > 0
+            && self.remote_enabled()
+            && !self.db.contacts()?.is_empty()
+            && self.mode() != Mode::Everyone
+            && (!busy || self.lean.load(Ordering::Relaxed));
+        if !usable {
+            return self.background(secs, false).await;
+        }
+        if let Err(e) = self.ensure_remote().await {
+            tracing::warn!("Drop: Fern-Endpunkt nicht verfügbar, ohne Ruhen weiter: {e:#}");
+            return self.background(secs, false).await;
+        }
+        let generation = self.lean_gen.fetch_add(1, Ordering::Relaxed) + 1;
+        let was = self.lean.swap(true, Ordering::Relaxed);
+        let ours = {
+            let mut bg = self.background_gen.lock().unwrap_or_else(|e| e.into_inner());
+            let current = self.vis.lock().unwrap_or_else(|e| e.into_inner()).generation;
+            (*bg == Some(current)).then(|| bg.take()).is_some()
+        };
+        if ours {
+            // Eigenes Hintergrund-Fenster zurücknehmen; die Sitzung startet dabei nicht.
+            self.apply(self.base_mode()).await?;
+        } else if !was {
+            self.stop_session().await;
+            self.emit_visibility();
+        }
+        let me = self.me.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(u64::from(secs))).await;
+            if let Some(svc) = me.upgrade() {
+                if svc.lean_gen.load(Ordering::Relaxed) == generation {
+                    if let Err(e) = svc.wake_from_rest().await {
+                        tracing::warn!("Drop: Ende des Ruhens fehlgeschlagen: {e:#}");
+                    }
+                }
+            }
+        });
+        self.status()
+    }
+
+    /// Beendet den schlanken Betrieb: die Sitzung läuft wieder, wenn die Sichtbarkeit es will.
+    async fn wake_from_rest(&self) -> Result<()> {
+        if !self.lean.swap(false, Ordering::Relaxed) {
+            return Ok(());
+        }
+        if self.session_wanted(self.mode()) {
+            self.ensure_session().await?;
+        }
+        self.emit_visibility();
+        Ok(())
+    }
+
+    fn emit_visibility(&self) {
+        let (mode, until) = {
+            let v = self.vis.lock().unwrap_or_else(|e| e.into_inner());
+            (v.mode, v.until)
+        };
+        self.emit(DropEvent::DropVisibilityChanged { mode: mode.as_str().into(), until });
     }
 
     // --- Von überall (Kontakte) ---
@@ -851,15 +945,16 @@ impl DropService {
             custom_name: self.db.meta(META_NAME).ok().flatten().is_some(),
             fingerprint: identity::fingerprint(&self.identity.public()),
             dir: self.opts.dir.display().to_string(),
-            code: if mode == Mode::Off { None } else { code },
+            code: if self.session_wanted(mode) { code } else { None },
             remote: self.remote_enabled(),
+            resting: self.lean.load(Ordering::Relaxed),
         })
     }
 
     /// Verbindungsdaten der laufenden Sitzung (für Bluetooth-GATT und QR), mit den aktuellen
     /// Adressen (z. B. nach dem Beitritt zu einem Hotspot).
     pub async fn connect_info(&self) -> Option<ConnectInfo> {
-        if self.mode() == Mode::Off {
+        if !self.session_wanted(self.mode()) {
             return None;
         }
         let addrs = {
@@ -880,7 +975,7 @@ impl DropService {
     /// Startet die Sitzung neu (neuer Endpunkt, neue Adressen) – z. B. nach dem Beitritt zu einem
     /// Hotspot, damit neue Sockets das neue Netz nutzen. Die Vorab-Annahme bleibt erhalten.
     pub async fn refresh_session(&self) -> Result<Option<ConnectInfo>> {
-        if self.mode() == Mode::Off {
+        if !self.session_wanted(self.mode()) {
             return Ok(None);
         }
         if let Some(old) = self.session.lock().await.take() {
@@ -913,7 +1008,7 @@ impl DropService {
 
     async fn ensure_session(&self) -> Result<()> {
         let mut guard = self.session.lock().await;
-        if guard.is_some() {
+        if guard.is_some() || self.lean.load(Ordering::Relaxed) {
             return Ok(());
         }
         let endpoint = self
@@ -969,7 +1064,7 @@ impl DropService {
                     let _ = old.router.shutdown().await;
                 }
                 drop(guard);
-                if svc.mode() != Mode::Off {
+                if svc.session_wanted(svc.mode()) {
                     if let Err(e) = svc.ensure_session().await {
                         tracing::warn!("Drop: Sitzung nicht erneuerbar: {e:#}");
                     }

@@ -279,3 +279,59 @@ async fn drop_remote() {
     }
     report("Drop: von überall an Kontakt (Loopback, inkl. Annahme)", n, t.elapsed());
 }
+
+/// Schlanker Hintergrundbetrieb: Wechsel ins Ruhen und zurück (Sitzung beenden bzw. starten).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn drop_ruhen() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Arc::new(MemoryStore::new());
+    let opts = DropOptions {
+        dir: tmp.path().join("a"),
+        identity_path: tmp.path().join("a").join("drop.key"),
+        name: "a".into(),
+        kind: DeviceKind::Phone,
+        use_relay: false,
+        relay_urls: vec![],
+        relay_fallback_n0: false,
+        loopback_only: true,
+        mdns: false,
+        reserve_bytes: 0,
+        can_join_hotspot: false,
+    };
+    let (env, _tx) = env(db.clone());
+    let svc = DropService::with_identity(opts, env, DropIdentity::ephemeral());
+    // Ein Kontakt genügt, damit Ruhen möglich ist (Fern-Endpunkt startet beim ersten Ruhen)
+    db.upsert_contact(&ContactRow {
+        key: "11".repeat(32),
+        name: "Kontakt".into(),
+        alias: None,
+        secret: vec![7u8; 32],
+        added_at: 0,
+        last_seen: 0,
+        remote: None,
+        remote_ok: true,
+    })
+    .unwrap();
+    let t = Instant::now();
+    assert!(svc.background_idle(900).await.unwrap().resting);
+    report("Drop: erstes Ruhen (inkl. Start Fern-Endpunkt)", 1, t.elapsed());
+    let n = 20;
+    let (mut wake, mut rest) = (Duration::ZERO, Duration::ZERO);
+    for _ in 0..n {
+        let t = Instant::now();
+        assert!(!svc.background(240, false).await.unwrap().resting);
+        wake += t.elapsed();
+        let t = Instant::now();
+        assert!(svc.background_idle(900).await.unwrap().resting);
+        rest += t.elapsed();
+    }
+    report("Drop: Wecken aus dem Ruhen (Sitzung starten)", n, wake);
+    report("Drop: zurück ins Ruhen (Sitzung beenden)", n, rest);
+    let t = Instant::now();
+    for _ in 0..1000 {
+        assert!(svc.background_idle(900).await.unwrap().resting);
+    }
+    report("Drop: Ruhen verlängern (Dienst alle 10 min)", 1000, t.elapsed());
+    svc.shutdown().await;
+}

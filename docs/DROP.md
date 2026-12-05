@@ -123,6 +123,28 @@ Sichtbarkeit“).
 - **Drosselung:** höchstens ein Wecken je 20 s und 30 je Stunde; im Hintergrund kein Offline-Hotspot
   (der braucht die App).
 
+### Schlanker Dauerbetrieb („Auch über WLAN“ für Kontakte)
+
+Entscheidung des Nutzers (2026-12-02): Der Dauerdienst soll im Leerlauf möglichst wenig tun.
+
+- **Ruhen:** Mit „Wecken dürfen: Nur Kontakte“ ruht im Leerlauf die Sitzung für die Nähe
+  (`DropBackground` mit `lean: true`, `DropService::background_idle`). Es läuft nur noch der
+  Fern-Endpunkt, über den Kontakte senden („von überall“, im selben WLAN direkt). Damit entfallen
+  ein zweiter Endpunkt mit eigenen Netzprüfungen (alle 20–26 s), die mDNS-Bekanntmachung, die
+  Multicast-Sperre (das WLAN filtert Multicast wieder selbst) und die Bluetooth-Werbung; der Dienst
+  prüft nur noch alle 2 Minuten statt alle 15 s.
+- **Gespeicherte Sichtbarkeit bleibt**; der Stand meldet `resting: true`. Ein Bluetooth-Wecken, die
+  geöffnete App, jede Entscheidung des Nutzers oder der Ablauf des Fensters beendet das Ruhen – dann
+  läuft die Sitzung wie bisher.
+- **Kein Ruhen** (Verhalten wie bisher), wenn „von überall“ aus ist, es noch keine Kontakte gibt,
+  „Alle“ läuft, „Wecken dürfen: Wie Sichtbarkeit“ gewählt ist oder beim Wechsel ein Angebot bzw.
+  eine Übertragung offen ist.
+- **Kompatibilität:** Kontakte ohne gespeicherte Fern-Adresse (oder mit sehr alter App) erreichen
+  das Gerät weiter über Bluetooth-Wecken. Ältere Apps senden `lean` nicht und bekommen das bisherige
+  Verhalten.
+- **Kein neuer Netzzugang:** Es läuft weniger als vorher; der Fern-Endpunkt nimmt wie immer nur
+  Kontakte an, denen „von überall“ erlaubt ist (Angriffstests in `tests/drop.rs`).
+
 ### Risiken
 
 | Risiko | Gegenmaßnahme |

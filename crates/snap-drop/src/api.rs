@@ -122,6 +122,11 @@ pub enum DropRequest {
         secs: u32,
         #[serde(default)]
         everyone: bool,
+        /// Schlank (nur mit `everyone = false`): Die Sitzung für die Nähe ruht, Kontakte erreichen
+        /// das Gerät über „von überall“ (siehe `DropService::background_idle`). Ältere Apps senden
+        /// das Feld nicht und bekommen das bisherige Verhalten.
+        #[serde(default)]
+        lean: bool,
     },
     /// Offline-Weg: Kurzanfrage (Base64) aus Bluetooth prüfen.
     DropHotspotParse {
@@ -281,7 +286,11 @@ pub async fn handle(d: &DropService, req: DropRequest) -> Result<DropResponse> {
             d.set_wake_export(enable)?;
             DropResponse::Success { message: if enable { "Wecken eingerichtet".into() } else { "Wecken aus".into() } }
         }
-        DropRequest::DropBackground { secs, everyone } => DropResponse::DropStatus(d.background(secs, everyone).await?),
+        DropRequest::DropBackground { secs, everyone, lean } => DropResponse::DropStatus(if lean && !everyone {
+            d.background_idle(secs).await?
+        } else {
+            d.background(secs, everyone).await?
+        }),
         DropRequest::DropSaveContact { id } => DropResponse::DropContact(d.save_contact(id)?),
         DropRequest::DropRemoveContact { key } => {
             if !d.remove_contact(&key)? {
@@ -322,7 +331,9 @@ mod tests {
             matches!(send, DropRequest::DropSend { ref peer, ref text, expire: None, .. } if peer == "ab" && text.is_none())
         );
         let bg: DropRequest = serde_json::from_str(r#"{"DropBackground":{"secs":60}}"#).unwrap();
-        assert!(matches!(bg, DropRequest::DropBackground { secs: 60, everyone: false }));
+        assert!(matches!(bg, DropRequest::DropBackground { secs: 60, everyone: false, lean: false }));
+        let lean: DropRequest = serde_json::from_str(r#"{"DropBackground":{"secs":60,"lean":true}}"#).unwrap();
+        assert!(matches!(lean, DropRequest::DropBackground { secs: 60, everyone: false, lean: true }));
         assert_eq!(bg.label(), "drop.background");
         let ok = serde_json::to_string(&DropResponse::Success { message: "x".into() }).unwrap();
         assert_eq!(ok, r#"{"Success":{"message":"x"}}"#);

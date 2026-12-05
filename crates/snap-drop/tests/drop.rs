@@ -1147,3 +1147,76 @@ async fn befehle_ueber_die_app_schnittstelle() {
     assert!(handle(&a.svc, DropRequest::DropAddPeer { info: "%%%".into() }).await.is_err());
     assert!(handle(&a.svc, DropRequest::DropHotspotParse { data: "A".repeat(5000) }).await.is_err());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn schlanker_hintergrund_kontakte_erreichen_das_geraet() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut a = node(tmp.path(), "Anna");
+    let mut b = node(tmp.path(), "Ben");
+    let src = tmp.path().join("src");
+    befreunden(&mut a, &mut b, &src).await;
+
+    // Ruhen: keine Sitzung für die Nähe (kein Code, keine Verbindungsdaten), Sichtbarkeit unverändert
+    let st = b.svc.background_idle(60).await.unwrap();
+    assert!(st.resting);
+    assert_eq!(st.mode, Mode::Off);
+    assert!(st.code.is_none());
+    assert!(b.svc.connect_info().await.is_none());
+
+    // Kontakt A erreicht B trotzdem (über den Fern-Endpunkt); Annehmen bleibt Pflicht
+    let f = write(&src, "ruhend.txt", b"im Ruhen empfangen");
+    let send = {
+        let svc = a.svc.clone();
+        let key = key_of(&b);
+        tokio::spawn(async move { svc.send_to_contact(&key, vec![f], None, None).await.unwrap() })
+    };
+    let id = answer(&mut b, true, false).await;
+    assert!(id > 0);
+    let res = send.await.unwrap();
+    assert!(res.ok, "{:?}", res.error);
+    assert_eq!(std::fs::read(b.inbox.join("ruhend.txt")).unwrap(), b"im Ruhen empfangen");
+
+    // Wecken (z. B. Bluetooth) beendet das Ruhen: Sitzung für Kontakte in der Nähe läuft
+    let st = b.svc.background(60, false).await.unwrap();
+    assert!(!st.resting);
+    assert_eq!(st.mode, Mode::Contacts);
+    assert!(st.code.is_some());
+    // Zurück ins Ruhen: das eigene Hintergrund-Fenster wird zurückgenommen
+    let st = b.svc.background_idle(60).await.unwrap();
+    assert!(st.resting && st.code.is_none());
+    assert_eq!(st.mode, Mode::Off);
+
+    // Vom Nutzer auf „Kontakte“ gestellt: Ruhen pausiert nur die Sitzung, die Einstellung bleibt
+    let st = b.svc.set_visibility(Mode::Contacts).await.unwrap();
+    assert!(!st.resting && st.code.is_some(), "Entscheidung des Nutzers beendet das Ruhen");
+    let st = b.svc.background_idle(60).await.unwrap();
+    assert!(st.resting && st.code.is_none());
+    assert_eq!(st.mode, Mode::Contacts);
+    // App wieder offen (Fenster zurücknehmen): Sitzung läuft wieder
+    let st = b.svc.background(0, false).await.unwrap();
+    assert!(!st.resting && st.code.is_some());
+    assert_eq!(st.mode, Mode::Contacts);
+    b.svc.set_visibility(Mode::Off).await.unwrap();
+
+    // Ruhen läuft von selbst ab
+    assert!(b.svc.background_idle(1).await.unwrap().resting);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!b.svc.status().unwrap().resting);
+
+    // Ohne „von überall“ kein Ruhen: wie bisher kurz für Kontakte sichtbar
+    b.svc.set_remote(false).await.unwrap();
+    let st = b.svc.background_idle(60).await.unwrap();
+    assert!(!st.resting);
+    assert_eq!(st.mode, Mode::Contacts);
+    assert!(st.code.is_some());
+    b.svc.background(0, false).await.unwrap();
+
+    // Ohne Kontakte ebenso
+    let c = node(tmp.path(), "Carla");
+    let st = c.svc.background_idle(60).await.unwrap();
+    assert!(!st.resting && st.code.is_some());
+
+    a.svc.shutdown().await;
+    b.svc.shutdown().await;
+    c.svc.shutdown().await;
+}

@@ -16,10 +16,12 @@ class MainActivity : ReactActivity() {
   override fun onResume() {
     super.onResume()
     visible = true
+    DropBgService.uiChanged(this)
   }
 
   override fun onPause() {
     visible = false
+    DropBgService.uiChanged(this)
     super.onPause()
   }
 
