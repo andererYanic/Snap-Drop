@@ -75,10 +75,11 @@ class DropBgService : Service() {
       (ctx.getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(ctx.packageName)
 
     /** Vom Weck-Empfänger: Dienst starten – oder, wenn Android das nicht erlaubt, eine
-     *  Mitteilung zeigen, deren Antippen den Empfang startet. */
-    fun wake(ctx: Context, name: String?) {
+     *  Mitteilung zeigen, deren Antippen den Empfang startet. `raised`: Der Push-Verteiler hat
+     *  die App eben in den Vordergrund gehoben (Start dann meist erlaubt). */
+    fun wake(ctx: Context, name: String?, raised: Boolean = false) {
       val i = intent(ctx, ACTION_WAKE)
-      if (MainActivity.visible || exempt(ctx) || Build.VERSION.SDK_INT < 31) {
+      if (raised || MainActivity.visible || exempt(ctx) || Build.VERSION.SDK_INT < 31) {
         try {
           ContextCompat.startForegroundService(ctx, i)
           return

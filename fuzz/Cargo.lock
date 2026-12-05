@@ -2921,6 +2921,7 @@ dependencies = [
  "iroh",
  "libc",
  "mdns-sd",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2",
@@ -2939,6 +2940,7 @@ dependencies = [
  "serde_json",
  "snap-drop",
  "tempfile",
+ "url",
 ]
 
 [[package]]

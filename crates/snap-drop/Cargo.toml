@@ -21,6 +21,8 @@ getrandom = "0.4"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 iroh = "1.4.1"
 libc = "0.2"
+# Weck-Nachricht an den Push-Dienst (schon über iroh im Baum; TLS-Einstellung kommt von iroh)
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 mdns-sd = { version = "0.22", default-features = false, features = ["async"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

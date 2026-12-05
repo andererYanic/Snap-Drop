@@ -186,6 +186,59 @@ Nähe sind.
 | Verlorenes Gerät eines Kontakts | Kontakt entfernen, sperren oder „von überall“ für ihn abschalten |
 | Relais-Betreiber | sieht nur verschlüsselte Daten; eigenes Relais einstellbar (`relay_urls`) |
 
+### Wecken über UnifiedPush (Android)
+
+Entscheidung des Nutzers (2026-12-05): Ein Kontakt, dessen Gerät gerade schläft (App beendet, kein
+Dauerdienst), soll auch aus der Ferne geweckt werden können – ohne Google-Dienste, über einen selbst
+gewählten UnifiedPush-Verteiler (z. B. ntfy). Code: `crates/snap-drop/src/push.rs`,
+`service/push_ops.rs`, Android `DropPush.kt`.
+
+- **Anmelden:** Mit „Auch über Push wecken“ (nur sichtbar, wenn ein Verteiler installiert ist) meldet
+  sich die App je Kontakt mit „von überall“ einzeln beim Verteiler an – mit einem geheimen
+  Zufalls-Token, direkt über die Intents der Spezifikation (keine Bibliothek). Jeder Kontakt bekommt
+  so eine eigene Push-Adresse; Entfernen, Sperren oder „von überall“ aus meldet ab, die Adresse
+  verfällt beim Verteiler.
+- **Übergeben (`snap/drop/push/1`, neues ALPN auf dem Fern-Endpunkt):** Das schlafende Gerät
+  verbindet sich mit dem Kontakt und schickt Kontakt-Tag dieser Verbindung und den Beweis seines
+  Drop-Schlüssels; der Kontakt antwortet mit seinem eigenen Beweis. Erst dann geht die Adresse
+  (`PushSet`) über die Leitung, der Kontakt bestätigt (`PushDone`). Fremde, falsche Schlüssel,
+  wiederholte Tags und übergroße Rahmen enden ohne Antwort (Angriffstest). Gescheiterte Übergaben
+  versucht der Dienst nach 30 s, 2, 10 und 30 min erneut, außerdem bei jedem Start und neuen Tausch.
+  Gespeichert wird in den Meta-Einträgen `push.peer.<Kontakt>` bzw. `push.mine.<Kontakt>` (keine
+  Schemaänderung).
+- **Wecken:** Hat der Kontakt eine Push-Adresse hinterlegt, prüft der Sender vor dem Senden 3 s lang,
+  ob er erreichbar ist. Wenn nicht: `POST` an die Adresse mit 10 Byte (Version 1, Merkmale 0, Weck-Tag
+  aus `wake.rs` – dasselbe wie bei Bluetooth), Kopfzeilen `TTL: 60` und `Urgency: high`; höchstens
+  eine Nachricht je Kontakt in 20 s. Danach wartet er bis zu 30 s auf das Gerät (Ereignis
+  `DropWaking`) und sendet dann wie immer – Annehmen bleibt Pflicht.
+- **Empfang auf Android:** Der Verteiler stellt die Nachricht zu; unbekannte Tokens werden ignoriert
+  (der Empfänger ist exportiert, andere Apps könnten ihn aufrufen). Die 10 Byte müssen das aktuelle
+  Weck-Tag genau des Kontakts tragen, zu dem das Token gehört (Epoche ± 1, Vergleich in konstanter
+  Zeit); danach gilt dieselbe Drosselung wie bei Bluetooth (20 s, 30 je Stunde) und der kurze
+  Empfangsdienst startet. Der Verteiler darf die App dafür kurz in den Vordergrund heben
+  (`RAISE_TO_FOREGROUND`, laut Spezifikation).
+- **Adressen sind feindlich:** nur `https` auf Port 443, nur Domainnamen (keine IP-Adressen, keine
+  `.local`/`.lan`/`localhost`), keine Zugangsdaten und kein `#`-Teil, höchstens 512 Zeichen. Vor der
+  Anfrage müssen **alle** aufgelösten IP-Adressen öffentlich sein; die geprüfte Adresse wird für die
+  Verbindung festgehalten (kein zweites Auflösen), keine Weiterleitungen, kein Proxy, TLS mit den
+  eingebauten Mozilla-Wurzeln, 3 s Verbindungs- und 5 s Gesamtzeit, der Antwortinhalt wird nie
+  gelesen. 404/410 löscht die gespeicherte Adresse. Fuzz-Ziel: `fuzz/fuzz_targets/drop_push.rs`.
+- **Kompatibilität:** Neues ALPN statt neuer Felder (die Rahmen von `snap/drop/1` lehnen unbekannte
+  Felder ab). Ältere Geräte kennen `snap/drop/push/1` nicht, bekommen deshalb nie eine Adresse und
+  werden nie per Push geweckt; alles andere bleibt gleich.
+
+#### Risiken
+
+| Risiko | Gegenmaßnahme |
+|---|---|
+| Push-Dienst liest mit | Er sieht nur einen alle 15 min wechselnden Zufallswert und Zeitpunkte, keine Namen, Dateien oder Schlüssel; Dateien gehen nie über ihn |
+| Push-Dienst erkennt Kontaktbeziehungen | Je Kontakt eigene Adresse; er sieht die IP-Adresse des weckenden Geräts (wie bei jedem Webdienst) – Verteiler selbst wählen, ntfy auch selbst betreibbar |
+| Fremde oder andere Apps wecken das Gerät | Unbekannte Tokens werden ignoriert; ohne Weck-Schlüssel des Kontakts kein gültiges Tag; Drosselung |
+| Wiedereinspielen einer Nachricht | Tag gilt nur ± 15 min, Drosselung, Dienst endet von selbst |
+| Kontakt hinterlegt eine Adresse ins eigene Netz (SSRF) | Nur `https`/443, nur Domainnamen, alle aufgelösten IPs öffentlich, IP festgehalten (kein DNS-Rebinding), keine Weiterleitung (Unit- und Fuzz-Tests) |
+| Kontakt missbraucht die Adresse zum Spammen | Kommt nur bei echten Sendeversuchen vor (höchstens alle 20 s); Kontakt entfernen oder „von überall“ abschalten macht die Adresse ungültig |
+| Gestohlene Push-Adresse | Erlaubt nur Wecken (Tag nötig, sonst verworfen), kein Senden ohne gegenseitige Prüfung |
+
 ## Mitteilungen (Android)
 
 - **Fortschritt:** Empfänger und Sender sehen einen Fortschrittsbalken in der Mitteilung (auch bei

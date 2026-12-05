@@ -17,7 +17,10 @@ class DropWakeReceiver : BroadcastReceiver() {
   override fun onReceive(ctx: Context, intent: Intent) {
     try {
       when (intent.action) {
-        Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> DropWake.sync(ctx)
+        Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> {
+          DropWake.sync(ctx)
+          DropPush.syncAsync(ctx)
+        }
         DropWake.ACTION_SCAN -> handleScan(ctx, intent)
       }
     } catch (e: Throwable) {

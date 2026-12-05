@@ -110,6 +110,13 @@ pub enum DropRequest {
         #[serde(default)]
         expire: Option<u32>,
     },
+    /// Eigene Push-Adresse (UnifiedPush) für einen Kontakt melden; der Dienst übergibt sie ihm
+    /// gegenseitig geprüft und erneut, bis es klappt. `None` = nicht mehr wecken. Nur für
+    /// Kontakte, die von überall senden dürfen.
+    DropPushEndpoint {
+        contact: String,
+        url: Option<String>,
+    },
     /// Weck-Schlüssel der Kontakte in eine private Datei (0600) im Datenordner schreiben und bei
     /// jeder Kontaktänderung aktuell halten (`enable`) bzw. löschen. Nur für das Wecken im
     /// Hintergrund auf Android – die Schlüssel gehen nie über die API.
@@ -201,6 +208,7 @@ impl DropRequest {
             Self::DropPreview { .. } => "drop.preview",
             Self::DropContacts => "drop.contacts",
             Self::DropWakeExport { .. } => "drop.wake_export",
+            Self::DropPushEndpoint { .. } => "drop.push_endpoint",
             Self::DropSetRemote { .. } => "drop.remote",
             Self::DropCancel { .. } => "drop.cancel",
             Self::DropHistory => "drop.history",
@@ -291,6 +299,10 @@ pub async fn handle(d: &DropService, req: DropRequest) -> Result<DropResponse> {
         } else {
             d.background(secs, everyone).await?
         }),
+        DropRequest::DropPushEndpoint { contact, url } => {
+            d.set_push_endpoint(&contact, url.as_deref())?;
+            DropResponse::Success { message: "Push-Adresse gespeichert".into() }
+        }
         DropRequest::DropSaveContact { id } => DropResponse::DropContact(d.save_contact(id)?),
         DropRequest::DropRemoveContact { key } => {
             if !d.remove_contact(&key)? {
