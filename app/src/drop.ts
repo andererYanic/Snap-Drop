@@ -223,6 +223,10 @@ export interface BackgroundState {
   supported: boolean;
   /** Anfragen zusätzlich als Popup (Erlaubnis vorhanden und eingeschaltet). */
   popup?: boolean;
+  /** Wecken über UnifiedPush eingeschaltet. */
+  push?: boolean;
+  /** Name des installierten Push-Verteilers (z. B. ntfy); fehlt, wenn keiner installiert ist. */
+  pushDistributor?: string | null;
 }
 
 export const backgroundState = (): Promise<BackgroundState | null> =>
@@ -253,6 +257,9 @@ export async function setBackground(enabled: boolean, wlan: boolean, who: 'conta
   await request({ DropWakeExport: { enable: true } }).catch(() => {});
   native()?.setBackground?.(enabled, wlan, who);
 }
+
+/** Wecken über den Push-Verteiler (UnifiedPush) ein- oder ausschalten. */
+export const setPush = (enabled: boolean) => native()?.setPush?.(enabled);
 
 /** Popup über anderen Apps ein-/ausschalten (öffnet beim ersten Mal die Systemeinstellung). */
 export const setPopup = (enabled: boolean) => native()?.setPopup?.(enabled);

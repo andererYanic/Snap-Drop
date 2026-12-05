@@ -62,7 +62,7 @@ function Sheet({ theme, onClose, children }: { theme: Theme; onClose: () => void
 
 // ------------------------------------------------------------------ Senden
 
-type SendState = { peer: string; phase: 'waiting' | 'sending' | 'done' | 'failed'; done: number; total: number; error?: string; id?: number; code?: string };
+type SendState = { peer: string; phase: 'waiting' | 'sending' | 'done' | 'failed'; done: number; total: number; error?: string; id?: number; code?: string; pushed?: boolean };
 
 export function DropSendSheet({ paths, text = null, theme, onClose, notify }: {
   paths: string[]; text?: string | null; theme: Theme; onClose: () => void; notify: (text: string) => void;
@@ -139,6 +139,9 @@ export function DropSendSheet({ paths, text = null, theme, onClose, notify }: {
       } else if (ev.type === 'DropSending') {
         // Prüfcode vor dem Annehmen: muss beim Empfänger genauso stehen
         setState((st) => (st && (st.id === undefined || st.id === ev.id) && st.phase === 'waiting' ? { ...st, id: ev.id, code: ev.code } : st));
+      } else if (ev.type === 'DropWaking') {
+        // Kontakt schläft: sein Push-Dienst weckt ihn (bis zu 30 s)
+        setState((st) => (st && st.phase === 'waiting' ? { ...st, id: ev.id, pushed: true } : st));
       } else if (ev.type === 'DropProgress' && !ev.incoming) {
         // Das erste Lebenszeichen (0 Byte) kommt vor dem Annehmen und liefert die Kennung
         setState((st) =>
@@ -382,7 +385,9 @@ export function DropSendSheet({ paths, text = null, theme, onClose, notify }: {
                         ? state.phase === 'waiting'
                           ? state.code
                             ? t('Wartet auf Annahme … Prüfcode {code} – beim Empfänger muss derselbe stehen.', { code: state.code })
-                            : t('Wartet auf Annahme …')
+                            : state.pushed
+                              ? t('Wird über den Push-Dienst geweckt …')
+                              : t('Wartet auf Annahme …')
                           : state.phase === 'sending'
                             ? `${size(state.done)} / ${size(state.total)}`
                             : t('Gesendet')
@@ -738,6 +743,19 @@ export function DropPage({ theme, notify }: { theme: Theme; notify: (text: strin
     }
   };
 
+  const changePush = async (on: boolean) => {
+    if (!bg) {
+      return;
+    }
+    setBg({ ...bg, push: on });
+    core.haptic('tick');
+    drop.setPush(on);
+    const fresh = await drop.backgroundState().catch(() => null);
+    if (fresh) {
+      setBg(fresh);
+    }
+  };
+
   const saveName = async (value: string | null) => {
     try {
       if (editing === 'me') {
@@ -939,6 +957,25 @@ export function DropPage({ theme, notify }: { theme: Theme; notify: (text: strin
                     accessibilityLabel={t('Auch über WLAN')}
                   />
                 </View>
+                {bg.pushDistributor ? (
+                  <>
+                    <View style={s.sep} />
+                    <View style={s.row}>
+                      <Icon name="nearby" size={22} color={theme.text2 as string} />
+                      <View style={s.grow}>
+                        <Text style={s.label}>{t('Auch über Push wecken')}</Text>
+                        <Text style={s.meta}>{t('Kontakte mit „von überall“ wecken dein Gerät über {app}, auch wenn sie weit weg sind. Jeder Kontakt bekommt eine eigene Adresse; der Push-Dienst sieht nur einen wechselnden Zufallswert. Kein Google.', { app: bg.pushDistributor })}</Text>
+                      </View>
+                      <Switch
+                        value={!!bg.push}
+                        onValueChange={(v) => changePush(v)}
+                        trackColor={{ true: theme.accent as string, false: theme.surface2 as string }}
+                        thumbColor={theme.surface as string}
+                        accessibilityLabel={t('Auch über Push wecken')}
+                      />
+                    </View>
+                  </>
+                ) : null}
                 <View style={s.sep} />
                 <View style={s.pad}>
                   <Text style={s.label}>{t('Wecken dürfen')}</Text>

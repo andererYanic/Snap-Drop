@@ -127,6 +127,17 @@ object DropWake {
     return null
   }
 
+  /** Passt das Tag zu genau diesem Kontakt (aktuelle Epoche ± 1)? Liefert seinen Namen. */
+  fun matchContact(ctx: Context, contact: String, t: ByteArray): String? {
+    if (t.size != 8) return null
+    val k = keys(ctx).firstOrNull { it.contact == contact } ?: return null
+    val e = Math.floorDiv(now(), EPOCH_SECS)
+    for (d in -1L..1L) {
+      if (MessageDigest.isEqual(tag(k.key, e + d), t)) return k.name
+    }
+    return null
+  }
+
   /** Drosselung gegen Dauerwecken (Akku): höchstens alle 20 s und 30-mal je Stunde. */
   @Synchronized
   fun allowWake(ctx: Context): Boolean {

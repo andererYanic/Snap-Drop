@@ -32,6 +32,10 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{oneshot, Semaphore};
 
+mod push_ops;
+pub use push_ops::PushHook;
+use push_ops::{contact_target, PushReceiver};
+
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 /// So lange wartet ein Angebot auf die Antwort des Menschen.
@@ -416,6 +420,12 @@ pub struct DropService {
     transfers: Mutex<HashMap<u64, Connection>>,
     /// Vom Nutzer abgebrochene Übertragungen (für eine klare Meldung).
     cancelled: Mutex<HashSet<u64>>,
+    /// Letzte Weck-Nachricht je Kontakt (höchstens alle 20 Sekunden).
+    push_last: Mutex<HashMap<String, Instant>>,
+    /// Läuft gerade eine Aufgabe, die Push-Adressen übergibt?
+    push_delivering: AtomicBool,
+    push_notify: Arc<tokio::sync::Notify>,
+    push_hook: Mutex<Option<PushHook>>,
 }
 
 /// Schließcode „vom Nutzer abgebrochen“.
@@ -456,6 +466,10 @@ impl DropService {
             remote: tokio::sync::Mutex::new(None),
             transfers: Mutex::new(HashMap::new()),
             cancelled: Mutex::new(HashSet::new()),
+            push_last: Mutex::new(HashMap::new()),
+            push_delivering: AtomicBool::new(false),
+            push_notify: Arc::new(tokio::sync::Notify::new()),
+            push_hook: Mutex::new(None),
         })
     }
 
@@ -476,6 +490,7 @@ impl DropService {
                 tracing::warn!("Drop: Fern-Endpunkt nicht gestartet: {e:#}");
             }
         }
+        self.spawn_push_delivery();
         let base = self.base_mode();
         if base == Mode::Contacts {
             self.set_visibility(Mode::Contacts).await?;
@@ -777,6 +792,9 @@ impl DropService {
         if !self.db.set_contact_remote_ok(key, ok)? {
             drop_bail!(NotFound, "Kein solcher Kontakt");
         }
+        if !ok {
+            self.revoke_push(key);
+        }
         match self.contact_by_key(key)? {
             Some(c) => Ok(contact_info(c)),
             None => drop_bail!(NotFound, "Kein solcher Kontakt"),
@@ -796,12 +814,13 @@ impl DropService {
         let key = crate::util::load_or_create_secret_key(&key_path)?;
         let endpoint = self
             .endpoint_builder_with(key)?
-            .alpns(vec![DROP_ALPN.to_vec()])
+            .alpns(vec![DROP_ALPN.to_vec(), crate::push::PUSH_ALPN.to_vec()])
             .bind()
             .await
             .context("Fern-Endpunkt konnte nicht gestartet werden")?;
         let router = Router::builder(endpoint.clone())
             .accept(DROP_ALPN, DropReceiver { svc: self.me.clone(), remote: true })
+            .accept(crate::push::PUSH_ALPN, PushReceiver { svc: self.me.clone() })
             .spawn();
         let addrs = wait_for_addrs(&endpoint).await;
         *guard = Some(RemoteNode { endpoint, router, addrs });
@@ -851,17 +870,21 @@ impl DropService {
         let Some(c) = self.contact_by_key(key)? else {
             drop_bail!(NotFound, "Kein solcher Kontakt");
         };
-        let Some((endpoint, addrs)) =
-            c.remote.as_deref().and_then(|j| serde_json::from_str::<RemoteAddr>(j).ok()).and_then(|r| r.validate())
-        else {
+        let Some(target) = contact_target(&c) else {
             drop_bail!(
                 NotFound,
                 "Für „{}“ ist noch keine Adresse bekannt – einmal in der Nähe tauschen, dann geht es von überall",
                 label(&c)
             );
         };
-        let target = Target { endpoint, addrs };
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        // Weckbarer Kontakt: kurz prüfen, ob er wach ist; sonst über seinen Push-Dienst wecken
+        // (statt erst nach der vollen Verbindungs-Zeitgrenze).
+        let target = if self.contact_wakeable(&c.key) && !self.reachable(&target, push_ops::PROBE_TIMEOUT).await {
+            self.wake_contact(id, &c).await.unwrap_or(target)
+        } else {
+            target
+        };
         let r = self.send_to(id, &target, paths, text, expire, Some(&c.key)).await;
         let (ok, error, code, can_save) = match r {
             Ok((code, can_save)) => (true, None, Some(code), can_save),
@@ -1224,6 +1247,7 @@ impl DropService {
         if !answer.accept {
             if answer.block {
                 self.db.block(&sender_key, &offer.name, Self::now())?;
+                self.forget_push(&sender_key);
                 self.wake_export_changed();
             }
             if contact_name.is_none() && self.note_stranger_declined() {
@@ -1393,6 +1417,9 @@ impl DropService {
                 ..c
             })?;
             self.wake_export_changed(); // neues Geheimnis → neuer Weck-Schlüssel
+            if self.push_pending_for(&key_hex) {
+                self.spawn_push_delivery(); // neue Adresse → offene Push-Übergabe erneut versuchen
+            }
             return Ok(false);
         }
         let mut ex = self.exchanges.lock().unwrap_or_else(|e| e.into_inner());
@@ -1484,6 +1511,7 @@ impl DropService {
 
     pub fn remove_contact(&self, key: &str) -> Result<bool> {
         let removed = self.db.remove_contact(key)?;
+        self.forget_push(key);
         self.invalidate_cards(); // danach: auch die Weck-Schlüssel-Datei ohne ihn
         Ok(removed)
     }

@@ -82,6 +82,20 @@
         android:launchMode="singleTask"
         android:taskAffinity=".drop"
         android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+      <!-- UnifiedPush: Zustellungen des vom Nutzer gewählten Push-Verteilers (siehe DropPush) -->
+      <receiver android:name=".DropPushReceiver" android:exported="true">
+        <intent-filter>
+          <action android:name="org.unifiedpush.android.connector.MESSAGE" />
+          <action android:name="org.unifiedpush.android.connector.UNREGISTERED" />
+          <action android:name="org.unifiedpush.android.connector.NEW_ENDPOINT" />
+          <action android:name="org.unifiedpush.android.connector.REGISTRATION_FAILED" />
+        </intent-filter>
+      </receiver>
+      <service android:name=".DropPushRaiseService" android:exported="true">
+        <intent-filter>
+          <action android:name="org.unifiedpush.android.connector.RAISE_TO_FOREGROUND" />
+        </intent-filter>
+      </service>
       <receiver android:name=".DropWakeReceiver" android:exported="false">
         <intent-filter>
           <action android:name="android.intent.action.BOOT_COMPLETED" />
@@ -91,6 +105,13 @@
     </application>
     <!-- Apps, die empfangene Dateien öffnen können (Paketsichtbarkeit ab Android 11) -->
     <queries>
+        <!-- Installierte UnifiedPush-Verteiler finden -->
+        <intent>
+            <action android:name="org.unifiedpush.android.distributor.REGISTER" />
+        </intent>
+        <intent>
+            <action android:name="org.unifiedpush.android.distributor.UNREGISTER" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:mimeType="*/*" />

@@ -293,6 +293,13 @@ class SnapDropModule(private val ctx: ReactApplicationContext) : ReactContextBas
       .putString(DropWake.K_WHO, if (who == "visibility") "visibility" else "contacts")
       .apply()
     DropWake.sync(ctx.applicationContext)
+    DropPush.syncAsync(ctx)
+  }
+
+  /** Wecken über den Push-Verteiler (UnifiedPush) ein- oder ausschalten. */
+  @ReactMethod
+  fun setPush(enabled: Boolean) {
+    DropPush.setEnabled(ctx, enabled)
   }
 
   /** Ende eines „Alle“-Fensters (Unix-Sekunden, 0 = keins) – für das Wecken „wie Sichtbarkeit“. */
@@ -311,6 +318,8 @@ class SnapDropModule(private val ctx: ReactApplicationContext) : ReactContextBas
     m.putBoolean("batteryExempt", DropBgService.exempt(ctx))
     m.putBoolean("popup", DropNotify.popupWanted(ctx) && DropNotify.canPopup(ctx))
     m.putBoolean("supported", Build.VERSION.SDK_INT >= 26 && DropWake.selfTest())
+    m.putBoolean("push", DropPush.enabled(ctx))
+    m.putString("pushDistributor", DropPush.distributorLabel(ctx))
     promise.resolve(m)
   }
 

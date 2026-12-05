@@ -14,6 +14,7 @@ pub mod error;
 pub mod events;
 pub mod host;
 pub mod identity;
+pub mod push;
 pub mod service;
 pub mod store;
 pub mod util;

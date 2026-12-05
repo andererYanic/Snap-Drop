@@ -15,6 +15,7 @@ serde_json = "1"
 data-encoding = "2"
 image = { version = "0.25", default-features = false, features = ["png"] }
 tempfile = "3"
+url = "2"
 
 # Eigener Workspace, damit das Haupt-Workspace stabil (ohne nightly) baut.
 [workspace]
@@ -37,6 +38,13 @@ bench = false
 [[bin]]
 name = "store_file"
 path = "fuzz_targets/store_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "drop_push"
+path = "fuzz_targets/drop_push.rs"
 test = false
 doc = false
 bench = false

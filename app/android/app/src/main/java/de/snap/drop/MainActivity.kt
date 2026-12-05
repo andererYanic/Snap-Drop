@@ -17,11 +17,13 @@ class MainActivity : ReactActivity() {
     super.onResume()
     visible = true
     DropBgService.uiChanged(this)
+    DropPush.syncAsync(this)
   }
 
   override fun onPause() {
     visible = false
     DropBgService.uiChanged(this)
+    DropPush.syncAsync(this) // Kontakte können sich eben geändert haben
     super.onPause()
   }
 

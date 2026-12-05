@@ -335,3 +335,96 @@ async fn drop_ruhen() {
     report("Drop: Ruhen verlängern (Dienst alle 10 min)", 1000, t.elapsed());
     svc.shutdown().await;
 }
+
+/// Wecken über UnifiedPush: Adressprüfung, HTTP-Client, Übergabe der Adresse (Loopback) und die
+/// Zeit, bis ein schlafender Kontakt als „nicht erreichbar“ gilt und geweckt wird.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn drop_push() {
+    use snap_drop::push::{self, PushUrl};
+    let n = 10_000;
+    let t = Instant::now();
+    for i in 0..n {
+        let u = format!("https://ntfy.sh/up{i:08}abcdefghijklmnopqrstuvwx?up=1");
+        assert!(PushUrl::parse(&u).is_ok());
+    }
+    report("Push: Adresse prüfen", n, t.elapsed());
+    let n = 20;
+    let t = Instant::now();
+    for _ in 0..n {
+        push::client_for("ntfy.sh", "1.1.1.1:443".parse().unwrap()).unwrap();
+    }
+    report("Push: HTTP-Client bauen (TLS-Wurzeln)", n, t.elapsed());
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mk = |name: &str| {
+        let db = Arc::new(MemoryStore::new());
+        let opts = DropOptions {
+            dir: tmp.path().join(name),
+            identity_path: tmp.path().join(name).join("drop.key"),
+            name: name.into(),
+            kind: DeviceKind::Phone,
+            use_relay: false,
+            relay_urls: vec![],
+            relay_fallback_n0: false,
+            loopback_only: true,
+            mdns: false,
+            reserve_bytes: 0,
+            can_join_hotspot: false,
+        };
+        let (env, tx) = env(db.clone());
+        (DropService::with_identity(opts, env, DropIdentity::ephemeral()), tx)
+    };
+    let (a, _) = mk("a");
+    let (b, btx) = mk("b");
+    let mut ev = Subscription(btx.subscribe());
+    let bb = b.clone();
+    tokio::spawn(async move {
+        while let Some(e) = ev.next().await {
+            match e {
+                Event::DropOffer { id, .. } => bb.respond(id, true, false).unwrap(),
+                Event::DropFinished { id, incoming: true, can_save_contact: true, .. } => {
+                    bb.save_contact(id).unwrap();
+                }
+                _ => {}
+            }
+        }
+    });
+    b.set_visibility(Mode::Everyone).await.unwrap();
+    let src = tmp.path().join("klein.txt");
+    std::fs::write(&src, b"hallo").unwrap();
+    let peer = a.add_code(&b.status().unwrap().code.unwrap()).await.unwrap();
+    let r = a.send(&peer.id, vec![src.clone()]).await.unwrap();
+    a.save_contact(r.id).unwrap();
+    while b.contacts().unwrap().is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    b.set_visibility(Mode::Off).await.unwrap();
+    let ka = data_encoding::HEXLOWER.encode(a.drop_key().as_bytes());
+    let kb = data_encoding::HEXLOWER.encode(b.drop_key().as_bytes());
+
+    let n = 5;
+    let t = Instant::now();
+    for i in 0..n {
+        let url = format!("https://ntfy.sh/upBen{i}?up=1");
+        b.set_push_endpoint(&ka, Some(&url)).unwrap();
+        while a.contact_push_for_tests(&kb).as_deref() != Some(url.as_str()) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    }
+    report("Push: Adresse übergeben (Loopback, gegenseitig geprüft)", n, t.elapsed());
+
+    // Schlafender Kontakt: wie lange, bis gesendet wird (Erkennen „nicht erreichbar“)?
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    a.set_push_hook_for_tests(Some(Arc::new(move |_: &str, _: [u8; push::BODY_LEN]| {
+        let _ = tx.send(Instant::now());
+    })));
+    b.set_remote(false).await.unwrap();
+    let t = Instant::now();
+    let aa = a.clone();
+    let kb2 = kb.clone();
+    let sender = tokio::spawn(async move { aa.send_to_contact(&kb2, vec![], Some("x".into()), None).await });
+    let woke = rx.recv().await.unwrap();
+    report("Push: nicht erreichbar erkannt → Weck-Nachricht", 1, woke - t);
+    sender.abort();
+}

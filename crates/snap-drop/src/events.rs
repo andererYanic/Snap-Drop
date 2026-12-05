@@ -40,6 +40,8 @@ pub enum DropEvent {
     /// Prüfcode einer ausgehenden Sendung, sobald die Verbindung steht – vor dem Annehmen. Der
     /// Empfänger sieht denselben Code; weicht er ab, sitzt jemand dazwischen.
     DropSending { id: u64, code: String },
+    /// Kontakt war nicht erreichbar und wird über seinen Push-Dienst geweckt (bis zu 30 Sekunden).
+    DropWaking { id: u64, peer: String },
     /// Fortschritt einer Übertragung (höchstens 4× pro Sekunde).
     DropProgress { id: u64, incoming: bool, done_bytes: u64, total_bytes: u64 },
     /// Übertragung beendet.

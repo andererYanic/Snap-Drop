@@ -1220,3 +1220,219 @@ async fn schlanker_hintergrund_kontakte_erreichen_das_geraet() {
     b.svc.shutdown().await;
     c.svc.shutdown().await;
 }
+
+// --- Wecken über UnifiedPush (`snap/drop/push/1`) ---
+
+use snap_drop::push::{self, PushAck, PushDone, PushHello, PushSet, MAX_PUSH_FRAME, PUSH_ALPN};
+
+/// Knoten mit Schlüsseldatei, damit der Test denselben Drop-Schlüssel für eigene (manipulierte)
+/// Nachrichten laden kann.
+fn node_with_key(root: &Path, name: &str) -> (Node, DropIdentity) {
+    let db = Arc::new(MemoryStore::new());
+    let (env, tx) = env(db.clone());
+    let events = Subscription(tx.subscribe());
+    let opts = opts_for(root, name);
+    let inbox = opts.dir.clone();
+    std::fs::create_dir_all(opts.identity_path.parent().unwrap()).unwrap();
+    let svc = DropService::new(opts.clone(), env).unwrap();
+    let id = DropIdentity::load_or_create(&opts.identity_path).unwrap();
+    assert_eq!(id.public(), svc.drop_key());
+    (Node { db, svc, events, inbox }, id)
+}
+
+fn secret_of(n: &Node, key: &str) -> [u8; 32] {
+    let c = n.db.contacts().unwrap().into_iter().find(|c| c.key == key).unwrap();
+    c.secret.as_slice().try_into().unwrap()
+}
+
+async fn wait_until(mut f: impl FnMut() -> bool) {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !f() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("Bedingung trat nicht ein");
+}
+
+/// Roh-Verbindung zum Fern-Endpunkt eines Kontakts über `snap/drop/push/1`.
+async fn raw_push(remote: &wire::RemoteAddr) -> (Endpoint, Connection) {
+    let (id, addrs) = remote.validate().unwrap();
+    let ep = Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Disabled)
+        .bind_addr("127.0.0.1:0")
+        .unwrap()
+        .bind()
+        .await
+        .unwrap();
+    let mut addr = EndpointAddr::from(id);
+    for x in &addrs {
+        addr.addrs.insert(TransportAddr::Ip(*x));
+    }
+    let conn = ep.connect(addr, PUSH_ALPN).await.unwrap();
+    (ep, conn)
+}
+
+fn hello(id: &DropIdentity, secret: &[u8; 32], session: &[u8; 32], v: u32) -> PushHello {
+    PushHello {
+        v,
+        tag: wire::hex(&identity::contact_tag(secret, session)),
+        proof: Proof::new(&id.public(), &id.sign_session(session)),
+    }
+}
+
+/// Antwortet das Gegenüber nicht mehr (Verbindung zu bzw. Strom beendet)?
+async fn closed_without_ack(recv: &mut iroh::endpoint::RecvStream) -> bool {
+    tokio::time::timeout(Duration::from_secs(5), read_frame_max::<_, PushAck>(recv, MAX_PUSH_FRAME))
+        .await
+        .is_ok_and(|r| r.is_err())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wecken_ueber_push_dienst() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut a = node(tmp.path(), "Anna");
+    let mut b = node(tmp.path(), "Ben");
+    let src = tmp.path().join("src");
+    befreunden(&mut a, &mut b, &src).await;
+    let (ka, kb) = (key_of(&a), key_of(&b));
+
+    // Ben meldet seine Push-Adresse für Anna; der Dienst übergibt sie gegenseitig geprüft.
+    let url = "https://push.example.org/up/ben-fuer-anna?up=1";
+    assert!(b.svc.set_push_endpoint(&ka, Some("http://push.example.org/x")).is_err(), "nur https");
+    assert!(b.svc.set_push_endpoint(&"00".repeat(32), Some(url)).is_err(), "nur Kontakte");
+    b.svc.set_push_endpoint(&ka, Some(url)).unwrap();
+    wait_until(|| b.svc.push_delivered_for_tests(&ka) == Some(true)).await;
+    assert_eq!(a.svc.contact_push_for_tests(&kb).as_deref(), Some(url));
+    assert!(a.svc.contact_wakeable(&kb));
+
+    // Ben „schläft“ (kein Fern-Endpunkt). Anna sendet, Ben ist nicht erreichbar → Weck-Nachricht.
+    let (hook_tx, mut hook_rx) = tokio::sync::mpsc::unbounded_channel();
+    a.svc.set_push_hook_for_tests(Some(Arc::new(move |u: &str, body: [u8; push::BODY_LEN]| {
+        let _ = hook_tx.send((u.to_string(), body));
+    })));
+    b.svc.set_remote(false).await.unwrap();
+    let f = write(&src, "geweckt.txt", b"aufwachen");
+    let mut a_events = Subscription(a.events.0.resubscribe());
+    let send = {
+        let svc = a.svc.clone();
+        let kb = kb.clone();
+        tokio::spawn(async move { svc.send_to_contact(&kb, vec![f], None, None).await.unwrap() })
+    };
+    let (got_url, body) = tokio::time::timeout(Duration::from_secs(30), hook_rx.recv()).await.unwrap().unwrap();
+    assert_eq!(got_url, url);
+    // Nur Version und Weck-Tag – dasselbe Tag wie bei Bluetooth, prüfbar mit Bens Weck-Schlüssel.
+    let tag = push::parse_body(&body).expect("gültige Weck-Nachricht");
+    let wake_key = snap_drop::wake::wake_key(&secret_of(&b, &ka));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let epoch = snap_drop::wake::epoch(now);
+    assert!([epoch, epoch - 1].iter().any(|e| snap_drop::wake::wake_tag(&wake_key, *e) == tag));
+    next_event(&mut a_events, |e| matches!(e, Event::DropWaking { .. })).await;
+
+    // Bens App wacht auf (wie nach der Push-Nachricht): Fern-Endpunkt wieder an, neue Adresse.
+    b.svc.set_remote(true).await.unwrap();
+    let remote_b = b.svc.own_remote_for_tests().await.unwrap();
+    a.svc.set_contact_remote_for_tests(&kb, &remote_b);
+    answer(&mut b, true, false).await;
+    let res = send.await.unwrap();
+    assert!(res.ok, "{:?}", res.error);
+    assert_eq!(std::fs::read(b.inbox.join("geweckt.txt")).unwrap(), b"aufwachen");
+
+    // Ben erlaubt Anna nicht mehr von überall → er nimmt seine Push-Adresse bei ihr zurück.
+    b.svc.set_contact_remote(&ka, false).unwrap();
+    wait_until(|| a.svc.contact_push_for_tests(&kb).is_none()).await;
+    assert!(b.svc.set_push_endpoint(&ka, Some(url)).is_err(), "ohne „von überall“ keine Adresse");
+    a.svc.shutdown().await;
+    b.svc.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn push_schnittstelle_angriffe() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut a, id_a) = node_with_key(tmp.path(), "Anna");
+    let mut b = node(tmp.path(), "Ben");
+    let src = tmp.path().join("src");
+    befreunden(&mut a, &mut b, &src).await;
+    let (ka, kb) = (key_of(&a), key_of(&b));
+    let secret = secret_of(&a, &kb);
+    let remote_b = a.svc.contact_remote_for_tests(&kb).unwrap();
+    let stranger = DropIdentity::ephemeral();
+
+    // 1. Fremder ohne Kontakt-Tag: keine Antwort, nichts gespeichert.
+    let (_ep, conn) = raw_push(&remote_b).await;
+    let s = identity::session_value(&conn).unwrap();
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    write_frame_max(&mut send, &hello(&stranger, &[9; 32], &s, 1), MAX_PUSH_FRAME).await.unwrap();
+    assert!(closed_without_ack(&mut recv).await);
+
+    // 2. Gestohlenes Kontakt-Geheimnis, aber falscher Drop-Schlüssel: abgewiesen.
+    let (_ep, conn) = raw_push(&remote_b).await;
+    let s = identity::session_value(&conn).unwrap();
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    write_frame_max(&mut send, &hello(&stranger, &secret, &s, 1), MAX_PUSH_FRAME).await.unwrap();
+    assert!(closed_without_ack(&mut recv).await);
+
+    // 3. Tag aus einer anderen Verbindung (Wiederholung): abgewiesen.
+    let (_ep, old) = raw_push(&remote_b).await;
+    let old_s = identity::session_value(&old).unwrap();
+    let (_ep, conn) = raw_push(&remote_b).await;
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    write_frame_max(&mut send, &hello(&id_a, &secret, &old_s, 1), MAX_PUSH_FRAME).await.unwrap();
+    assert!(closed_without_ack(&mut recv).await);
+
+    // 4. Falsche Version und übergroßer Rahmen: abgewiesen.
+    let (_ep, conn) = raw_push(&remote_b).await;
+    let s = identity::session_value(&conn).unwrap();
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    write_frame_max(&mut send, &hello(&id_a, &secret, &s, 2), MAX_PUSH_FRAME).await.unwrap();
+    assert!(closed_without_ack(&mut recv).await);
+    let (_ep, conn) = raw_push(&remote_b).await;
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    send.write_u32(MAX_PUSH_FRAME + 1).await.unwrap();
+    let _ = send.write_all(&vec![b' '; MAX_PUSH_FRAME as usize + 1]).await;
+    assert!(closed_without_ack(&mut recv).await);
+
+    // 5. Echter Kontakt: Ben weist sich aus, gefährliche Adressen lehnt er ab.
+    let (_ep, conn) = raw_push(&remote_b).await;
+    let s = identity::session_value(&conn).unwrap();
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    write_frame_max(&mut send, &hello(&id_a, &secret, &s, 1), MAX_PUSH_FRAME).await.unwrap();
+    let ack: PushAck = read_frame_max(&mut recv, MAX_PUSH_FRAME).await.unwrap();
+    assert_eq!(wire::hex(ack.proof.verify(&s).unwrap().as_bytes()), kb, "Ben beweist seinen Schlüssel");
+    write_frame_max(&mut send, &PushSet { url: Some("https://169.254.169.254/latest".into()) }, MAX_PUSH_FRAME)
+        .await
+        .unwrap();
+    let done: PushDone = read_frame_max(&mut recv, MAX_PUSH_FRAME).await.unwrap();
+    assert!(!done.ok);
+    assert_eq!(b.svc.contact_push_for_tests(&ka), None);
+
+    // 6. Gültige Adresse wird gespeichert, `None` löscht sie wieder.
+    for (url, expect) in [(Some("https://ntfy.sh/upAnna?up=1"), Some("https://ntfy.sh/upAnna?up=1")), (None, None)] {
+        let (_ep, conn) = raw_push(&remote_b).await;
+        let s = identity::session_value(&conn).unwrap();
+        let (mut send, mut recv) = conn.open_bi().await.unwrap();
+        write_frame_max(&mut send, &hello(&id_a, &secret, &s, 1), MAX_PUSH_FRAME).await.unwrap();
+        let _: PushAck = read_frame_max(&mut recv, MAX_PUSH_FRAME).await.unwrap();
+        write_frame_max(&mut send, &PushSet { url: url.map(String::from) }, MAX_PUSH_FRAME).await.unwrap();
+        let done: PushDone = read_frame_max(&mut recv, MAX_PUSH_FRAME).await.unwrap();
+        assert!(done.ok);
+        assert_eq!(b.svc.contact_push_for_tests(&ka).as_deref(), expect);
+    }
+
+    // 7. Kontakt entfernt: Adresse vergessen, danach keine Antwort mehr.
+    b.svc.set_contact_push_for_tests(&ka, Some("https://ntfy.sh/upAnna"));
+    assert!(b.svc.remove_contact(&ka).unwrap());
+    assert_eq!(b.svc.contact_push_for_tests(&ka), None);
+    let (_ep, conn) = raw_push(&remote_b).await;
+    let s = identity::session_value(&conn).unwrap();
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    write_frame_max(&mut send, &hello(&id_a, &secret, &s, 1), MAX_PUSH_FRAME).await.unwrap();
+    assert!(closed_without_ack(&mut recv).await);
+
+    // 8. Gespeicherte, aber ungültige Adresse wird beim Senden nie benutzt.
+    a.svc.set_contact_push_for_tests(&kb, Some("https://127.0.0.1/x"));
+    assert!(!a.svc.contact_wakeable(&kb));
+    let _ = &mut b;
+    a.svc.shutdown().await;
+    b.svc.shutdown().await;
+}
