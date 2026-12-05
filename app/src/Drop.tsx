@@ -929,7 +929,7 @@ export function DropPage({ theme, notify }: { theme: Theme; notify: (text: strin
                   <Icon name="wifi" size={22} color={theme.text2 as string} />
                   <View style={s.grow}>
                     <Text style={s.label}>{t('Auch über WLAN')}</Text>
-                    <Text style={s.meta}>{t('Ständig empfangsbereit, auch für Geräte ohne Bluetooth. Braucht mehr Akku und zeigt eine dauerhafte Mitteilung.')}</Text>
+                    <Text style={s.meta}>{t('Ständig empfangsbereit, auch für Geräte ohne Bluetooth. Für Kontakte sparsam (im Leerlauf nur eine Verbindung über „von überall“), bei „Wie Sichtbarkeit“ mehr Akku. Zeigt eine dauerhafte Mitteilung.')}</Text>
                   </View>
                   <Switch
                     value={bg.wlan}

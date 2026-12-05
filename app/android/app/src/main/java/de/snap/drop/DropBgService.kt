@@ -21,9 +21,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 /**
@@ -32,6 +33,9 @@ import org.json.JSONObject
  * - **Wecken** (Standard): gestartet von [DropWakeReceiver], gut 3 Minuten empfangsbereit
  *   (verlängert, solange ein Angebot offen ist oder eine Übertragung läuft), danach beendet.
  * - **Dauerhaft** (Einstellung „Auch über WLAN“): bleibt mit dauerhafter Mitteilung aktiv.
+ *   Für „Nur Kontakte“ **schlank**: Die Sitzung für die Nähe ruht (kein zweiter Endpunkt, keine
+ *   Multicast-Sperre, keine Bluetooth-Werbung, seltene Prüfung); Kontakte erreichen das Gerät über
+ *   „von überall“. Ein Bluetooth-Wecken oder die geöffnete App weckt die Sitzung für einige Minuten.
  *
  * Angebote erscheinen als Mitteilung mit „Annehmen“/„Ablehnen“ (bei geöffneter App zeigt die
  * Oberfläche sie selbst). Die Sichtbarkeit des Nutzers ändert sich dabei nicht (`DropBackground`).
@@ -42,6 +46,7 @@ class DropBgService : Service() {
     private const val ACTION_ALWAYS = "de.snap.drop.drop.BG_ALWAYS"
     private const val ACTION_STOP_ALWAYS = "de.snap.drop.drop.BG_STOP_ALWAYS"
     private const val ACTION_RESPOND = "de.snap.drop.drop.BG_RESPOND"
+    private const val ACTION_POKE = "de.snap.drop.drop.BG_POKE"
     private const val CH_SERVICE = DropNotify.CH_SERVICE
     private const val CH_OFFERS = DropNotify.CH_OFFERS
     private const val NOTE_SERVICE = 4100
@@ -50,8 +55,19 @@ class DropBgService : Service() {
     private const val WINDOW_WAKE_SECS = 240
     private const val WINDOW_ALWAYS_SECS = 900
     private const val TICK_MS = 15_000L
+    private const val TICK_RESTING_MS = 120_000L
 
     @Volatile private var alwaysWanted = false
+    @Volatile private var running = false
+
+    /** Die App kommt in den Vordergrund bzw. geht: Läuft der Dienst, prüft er sofort neu, ob die
+     *  Sitzung ruhen darf (die geöffnete App zeigt den echten Stand). */
+    fun uiChanged(ctx: Context) {
+      if (!running) return
+      try {
+        ctx.startService(intent(ctx, ACTION_POKE))
+      } catch (_: Throwable) {}
+    }
 
     private fun intent(ctx: Context, action: String) = Intent(ctx, DropBgService::class.java).setAction(action)
 
@@ -115,6 +131,9 @@ class DropBgService : Service() {
   private var loop: Job? = null
   @Volatile private var always = false
   @Volatile private var wakeUntil = 0L
+  /** Bis wann die Sitzung für die Nähe nach einem Bluetooth-Wecken laufen soll. */
+  @Volatile private var nearUntil = 0L
+  private val poke = Channel<Unit>(Channel.CONFLATED)
   private val pending = java.util.Collections.synchronizedSet(mutableSetOf<Long>())
   private val active = java.util.Collections.synchronizedSet(mutableSetOf<Long>())
   private var beacon: DropBeacon? = null
@@ -138,10 +157,19 @@ class DropBgService : Service() {
           return START_NOT_STICKY
         }
       }
+      ACTION_POKE -> {
+        poke.trySend(Unit)
+        if (loop == null) stopSelf()
+        return if (always) START_STICKY else START_NOT_STICKY
+      }
       ACTION_ALWAYS -> always = true
       null -> always = alwaysWanted // vom System neu gestartet
-      else -> wakeUntil = System.currentTimeMillis() + WAKE_MS
+      else -> {
+        wakeUntil = System.currentTimeMillis() + WAKE_MS
+        nearUntil = wakeUntil
+      }
     }
+    poke.trySend(Unit)
     (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).cancel(NOTE_WAKE)
     goForeground()
     if (loop == null) loop = scope.launch { run() }
@@ -174,19 +202,28 @@ class DropBgService : Service() {
     }
     DropNotify.install(applicationContext)
     CoreHolder.addListener("drop-bg") { onEvent(it) }
+    running = true
     var lastWindow = 0L
+    var lastLean: Boolean? = null
+    var resting = false
     while (scope.isActive) {
       val now = System.currentTimeMillis()
       if (!always && now > wakeUntil && pending.isEmpty() && active.isEmpty()) break
+      val everyone = DropWake.prefs(this).getString(DropWake.K_WHO, "contacts") == "visibility"
+      // Schlank nur im Dauerbetrieb für Kontakte, ohne offene App und ohne frisches Wecken
+      val lean = always && !everyone && !MainActivity.visible && now > nearUntil
       // Empfangsfenster im Kern regelmäßig verlängern (es läuft von selbst ab, falls wir sterben)
-      if (now - lastWindow > (if (always) 600_000L else 60_000L)) {
-        val everyone = DropWake.prefs(this).getString(DropWake.K_WHO, "contacts") == "visibility"
+      if (lean != lastLean || now - lastWindow > (if (always) 600_000L else 60_000L)) {
         val secs = if (always) WINDOW_ALWAYS_SECS else WINDOW_WAKE_SECS
-        request(core, """{"DropBackground":{"secs":$secs,"everyone":$everyone}}""")
+        val res = request(core, """{"DropBackground":{"secs":$secs,"everyone":$everyone,"lean":$lean}}""")
+        resting = res?.let {
+          try { JSONObject(it).optJSONObject("DropStatus")?.optBoolean("resting") } catch (_: Throwable) { null }
+        } ?: false
         lastWindow = now
+        lastLean = lean
       }
-      radio(core)
-      delay(TICK_MS)
+      if (resting) quiet() else radio(core)
+      withTimeoutOrNull(if (resting) TICK_RESTING_MS else TICK_MS) { poke.receive() }
     }
     finish()
   }
@@ -226,6 +263,15 @@ class DropBgService : Service() {
     if (b.start(bytes)) lastInfo = info
   }
 
+  /** Im Ruhen: keine Bluetooth-Werbung, keine Multicast-Sperre (das WLAN filtert wieder). */
+  private fun quiet() {
+    beacon?.stop()
+    beacon = null
+    lastInfo = null
+    try { multicast?.release() } catch (_: Throwable) {}
+    multicast = null
+  }
+
   /** Nur Buchführung (offen/laufend); Mitteilungen und Popup zeigt [DropNotify]. */
   private fun onEvent(json: String) {
     val ev = try { JSONObject(json) } catch (_: Throwable) { return }
@@ -249,6 +295,7 @@ class DropBgService : Service() {
   }
 
   private suspend fun finish() {
+    running = false
     CoreHolder.removeListener("drop-bg")
     try {
       CoreHolder.get(applicationContext).request("""{"DropBackground":{"secs":0,"everyone":false}}""")
@@ -263,6 +310,7 @@ class DropBgService : Service() {
   }
 
   override fun onDestroy() {
+    running = false
     beacon?.stop()
     try { multicast?.release() } catch (_: Throwable) {}
     CoreHolder.removeListener("drop-bg")

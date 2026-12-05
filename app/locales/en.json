@@ -92,7 +92,7 @@
     "Sonst darf Android den Empfang nicht selbst starten – du bekommst dann eine Mitteilung zum Antippen. Kostet selbst keinen Akku.": "Otherwise Android won't let Snap start receiving on its own – you'll get a notification to tap instead. Costs no battery itself.",
     "Speichern": "Save",
     "Später": "Later",
-    "Ständig empfangsbereit, auch für Geräte ohne Bluetooth. Braucht mehr Akku und zeigt eine dauerhafte Mitteilung.": "Always ready to receive, also for devices without Bluetooth. Uses more battery and shows a permanent notification.",
+    "Ständig empfangsbereit, auch für Geräte ohne Bluetooth. Für Kontakte sparsam (im Leerlauf nur eine Verbindung über „von überall“), bei „Wie Sichtbarkeit“ mehr Akku. Zeigt eine dauerhafte Mitteilung.": "Always ready to receive, also for devices without Bluetooth. Economical for contacts (only one connection via “from anywhere” while idle), uses more battery with “Like visibility”. Shows a permanent notification.",
     "Suche nach Geräten …": "Looking for devices …",
     "Text": "Text",
     "Text von {name} in die Zwischenablage kopiert.": "Text from {name} copied to the clipboard.",
