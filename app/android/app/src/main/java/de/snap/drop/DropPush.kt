@@ -114,6 +114,9 @@ object DropPush {
   suspend fun sync(ctx: Context) = lock.withLock {
     val p = prefs(ctx)
     val dist = if (active(ctx)) distributor(ctx) else null
+    val registered = p.all.keys.filter { it.startsWith(P_CONTACT) }.map { it.removePrefix(P_CONTACT) }
+    // Nie eingeschaltet und nichts angemeldet: den Kern gar nicht erst anfassen
+    if (dist == null && registered.isEmpty()) return@withLock
     val core = CoreHolder.get(ctx)
     val wanted: Set<String> = if (dist == null) {
       emptySet()
@@ -128,7 +131,6 @@ object DropPush {
       }
     }
     val oldDist = p.getString(K_DIST, null)
-    val registered = p.all.keys.filter { it.startsWith(P_CONTACT) }.map { it.removePrefix(P_CONTACT) }
     for (contact in registered) {
       if (contact in wanted && dist == oldDist) continue
       val token = p.getString(P_CONTACT + contact, null) ?: continue
