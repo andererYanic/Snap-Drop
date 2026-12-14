@@ -104,7 +104,10 @@ jobs:
       - run: cargo audit
       # Lizenzen, Herkunft, gesperrte/unsichere Crates (deny.toml)
       - run: cargo deny check
-      - run: npm audit --omit=dev --audit-level=moderate
+      # Drop-App: Gate mit dokumentierter Allowlist für ein akzeptiertes
+      # transitives css-what-Advisory (siehe app/scripts/audit-gate.cjs). Jedes
+      # andere Advisory ab "moderate" lässt den Schritt weiterhin fehlschlagen.
+      - run: node scripts/audit-gate.cjs
         working-directory: app
 
   fuzz-smoke:
