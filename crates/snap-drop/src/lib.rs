@@ -9,6 +9,7 @@
 //! - [`host::DropHost`]: freier Platz, Dateiarten, Vorschaubilder, Ordner packen/entpacken.
 
 pub mod api;
+pub mod codes;
 pub mod discovery;
 pub mod error;
 pub mod events;

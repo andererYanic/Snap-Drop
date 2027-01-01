@@ -48,3 +48,9 @@ path = "fuzz_targets/drop_push.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "drop_code"
+path = "fuzz_targets/drop_code.rs"
+test = false
+doc = false
