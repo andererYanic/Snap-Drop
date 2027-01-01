@@ -338,3 +338,57 @@ Standort (ab Android 12), Overlay, Paketinstallation, Google-Dienste.
 | Fremde Datei landet in Downloads | Annehmen ist Pflicht; nichts wird automatisch geöffnet; Namen bereinigt, keine Ausführungsrechte |
 | Untergeschobene Inhalte über das Teilen-Menü einer fremden App | Es wird nur gesendet, was danach im Drop-Fenster an ein gewähltes Gerät geht; Größengrenze beim Kopieren |
 | Speicherdatei manipuliert (Root) | privat (0600), beschädigte Dateien werden abgelehnt (Fuzz-Ziel `store_file`) |
+
+## Codes und Zwischenablage an eigene Geräte
+
+Wunsch des Nutzers (2027-01-01): Bestätigungscodes (OTP/TAN), die aufs Handy kommen, sollen ohne
+Entsperren auf seinen PC gelangen; dazu eine Schnelleinstellungs-Kachel „Zwischenablage senden“.
+
+**Warum nicht die Zwischenablage mitlesen:** Android ≥ 10 verbietet das Lesen der Zwischenablage im
+Hintergrund (nur Vordergrund-App oder Standard-Tastatur). Der Code kommt aber als Mitteilung/SMS an,
+und **die darf eine App mit Benachrichtigungszugriff auch gesperrt im Hintergrund lesen**. Also lesen
+wir an der Quelle (Mitteilung), nicht an der Zwischenablage.
+
+### Entscheidungen
+
+| Thema | Entscheidung |
+|---|---|
+| Ziel | Nur an **eigene Geräte** (ausgewählte Drop-Kontakte), Ende-zu-Ende, nie an fremde Kontakte |
+| Standard | **Aus**; getrennt einschaltbar „Codes automatisch senden“ und die Kachel |
+| Code-Erkennung | Im Rust-Kern (`codes::detect_code`), testbar + Fuzz-Ziel `drop_code` |
+| Was wird gesendet | Nur der erkannte **Code** (reine Ziffern), nicht die ganze Mitteilung |
+| Kachel | „Zwischenablage senden“ liest die Zwischenablage nur im Moment des Tippens (Vordergrund) |
+
+### Code-Erkennung (`codes::detect_code`)
+
+Feindliche Eingabe (beliebiger Mitteilungstext). Vorsicht vor Vollständigkeit: im Zweifel **kein**
+Code. Ein Code wird nur zurückgegeben, wenn
+
+- ein **Stichwort** in der Nähe steht (mehrsprachig: „Code“, „OTP“, „TAN“, „PIN“, „Verifizierung“,
+  „Bestätigung“, „einmal…“, „verification“, „2FA“ …), und
+- eine Gruppe aus **4–8 Ziffern** existiert (einzelne Leer-/Bindestrich-Trenner erlaubt, längere
+  Ziffernfolgen wie Telefonnummern/IBAN werden verworfen), höchstens 60 Zeichen vom Stichwort weg.
+
+Gesendet wird nur die Zifferngruppe. So bleiben Telefonnummern, Beträge und Jahreszahlen außen vor.
+Grenzen: höchstens 2000 Zeichen werden betrachtet; nie Panik (Fuzz-Invariante: Ergebnis sind 4–8
+Ziffern, die so im Text vorkommen).
+
+### Android (folgt als eigene Anbindung)
+
+- **Benachrichtigungszugriff** (`NotificationListenerService`): liest eingehende Mitteilungen im
+  Hintergrund/gesperrt, reicht den Text an `detect_code` und sendet bei Treffer den Code per
+  `DropSendContact` an die als „eigenes Gerät“ gewählten Kontakte. Einmalige, widerrufbare
+  Berechtigung; standardmäßig aus.
+- **Kachel „Zwischenablage senden“** (`TileService`): beim Tippen kurz in den Vordergrund (eine
+  unsichtbare Aktivität), Zwischenablage lesen, an die eigenen Geräte senden. Funktioniert bei
+  eingeschaltetem Bildschirm.
+- Zustellung im Standby wie bei Drop „von überall“ über das Push-Wecken (UnifiedPush).
+
+### Risiken
+
+| Risiko | Gegenmaßnahme |
+|---|---|
+| Codes sind der zweite Faktor – Weiterleitung erhöht die Angriffsfläche | Standard aus, nur an eigene Geräte, Ende-zu-Ende; nur der Code, nicht die Mitteilung |
+| Fehlalarm (Telefonnummer, Betrag als „Code“) | Stichwort in der Nähe nötig, 4–8 Ziffern, lange Folgen verworfen; Fuzz-Ziel |
+| Benachrichtigungszugriff liest alle Mitteilungen | Nur `detect_code` wertet aus; kein Spiegeln ganzer Mitteilungen; nichts ohne Treffer verlässt das Gerät |
+| Fremde Kontakte als Ziel | Ziel nur ausdrücklich als „eigenes Gerät“ markierte Kontakte |
